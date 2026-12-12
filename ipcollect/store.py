@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import csv
 import os
+import tempfile
 from pathlib import Path
 from typing import Optional
 
@@ -102,8 +103,10 @@ class ObsWriter:
         util.ensure_dirs()
         tmp = os.environ.get("IPC_DUCKDB_TMP") or str(util.CACHE_DIR / "duck_tmp")
         os.makedirs(tmp, exist_ok=True)
-        self.path = os.path.join(tmp, f"obs_{tag}_{os.getpid()}.csv")
-        self._f = open(self.path, "w", newline="", encoding="utf-8")
+        # One worker may finish both dn42 families before the parent drains either.
+        self._f = tempfile.NamedTemporaryFile(mode="w", newline="", encoding="utf-8",
+                                              dir=tmp, prefix=f"obs_{tag}_", suffix=".csv", delete=False)
+        self.path = self._f.name
         self._w = csv.writer(self._f)
         self._rs_file = open(self.path + ".rs", "w", newline="", encoding="utf-8")
         self.rs = csv.writer(self._rs_file)

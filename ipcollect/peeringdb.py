@@ -18,7 +18,7 @@ from urllib.parse import urljoin
 
 import requests
 
-from . import profile, util
+from . import profile, store, util
 
 
 BASE_URL = "https://publicdata.caida.org/datasets/peeringdb"
@@ -166,9 +166,35 @@ def _data(d: dict, key: str) -> list[dict]:
     return rows if isinstance(rows, list) else []
 
 
+def _snapshot(cfg: dict, pinned: str | None = None) -> Path | None:
+    if not profile.features(cfg)["peeringdb"] or cfg.get("peeringdb_enabled") is False:
+        return None
+    if pinned is None:  # pre-upgrade DB or a new full ingest
+        return ensure_dump(cfg)
+    if not pinned:
+        return None
+    if not FILENAME_RE.fullmatch(pinned):
+        raise ValueError("Invalid PeeringDB snapshot name")
+    return _cache_dir() / pinned
+
+
+def prepare_snapshot(cfg: dict, pinned: str | None = None) -> tuple[str, dict]:
+    """Runs alongside RIB downloads. Pass only the small session index to parsers."""
+    try:
+        dump = _snapshot(cfg, pinned)
+        if dump is None:
+            return "", {}
+        servers = route_servers(dump)
+        util.log(f"  PeeringDB: {dump.name}, {len(servers)} 个 RS 地址")
+        return dump.name, servers
+    except Exception as e:
+        util.log(f"  ! PeeringDB RS 识别不可用: {e}", err=True)
+        return "", {}
+
+
 def export(con, cfg: dict, pq: Path) -> dict:
     """Export PeeringDB-derived Parquet. Failures are caller-handled."""
-    dump = ensure_dump(cfg)
+    dump = _snapshot(cfg, store.get_meta(con, "peeringdb_dump"))
     if not dump:
         return {"enabled": False, "counts": {}}
     util.log(f"  PeeringDB: 解析 {dump.name}")
@@ -376,12 +402,9 @@ def export(con, cfg: dict, pq: Path) -> dict:
     return {"enabled": True, "as_of": as_of, "dump": dump.name, "counts": counts}
 
 
-def route_servers(cfg: dict) -> dict[tuple[int, str], str]:
+def route_servers(dump: Path) -> dict[tuple[int, str], str]:
     """Only identify a direct session by exact RS ASN + IX LAN address."""
     from ipaddress import ip_address
-    dump = ensure_dump(cfg)
-    if not dump:
-        return {}
     raw = _load(dump)
     def active(key):
         return (r for r in _data(raw, key) if r.get("status") == "ok")

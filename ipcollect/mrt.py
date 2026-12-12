@@ -14,7 +14,7 @@ import struct
 import time
 from typing import Callable, Iterator, Optional
 
-from . import bgp, store, util
+from . import bgp, peeringdb, store, util
 
 
 def _open_mrt(path: str):
@@ -467,12 +467,39 @@ def _parse_to_csv(mrt_file: str, collector: str, family: Optional[int],
     return w.path, n_prefix, n_rows
 
 
-def _download_and_parse(collector: str, url: str, dest: str,
-                        family: Optional[int], limit: Optional[int], servers=None) -> tuple[str, str, int, int]:
-    """子进程任务: 下载 + 解析 -> CSV。返回 (collector, csv_path, 前缀数, obs 行数)。不碰 DuckDB。"""
-    mf = download(url, dest=dest, collector=collector)
-    csv_path, n_prefix, n_rows = _parse_to_csv(mf, collector, family, limit, servers)
-    return collector, csv_path, n_prefix, n_rows
+def _process_ribs(tasks, cfg, pinned, family, limit, load):
+    """Overlap PeeringDB and RIB I/O. Only the parent invokes load() on DuckDB."""
+    import multiprocessing
+    from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+
+    if len(tasks) <= 1 and (not tasks or tasks[0][1] is None):
+        name, servers = peeringdb.prepare_snapshot(cfg, pinned)
+        for c, url, path in tasks:
+            load(c, url, *_parse_to_csv(path, c, family, limit, servers))
+        return name
+
+    workers = min(len(tasks), max(1, os.cpu_count() or 4))
+    util.log(f"  并行下载 PeeringDB + {len(tasks)} 个采集点，解析 workers={workers}")
+    # Fork before starting work. A spare worker for the snapshot keeps all
+    # collectors downloading even when the daily CAIDA file is slow.
+    with ProcessPoolExecutor(max_workers=workers + 1,
+                             mp_context=multiprocessing.get_context("fork")) as pool:
+        snapshot = pool.submit(peeringdb.prepare_snapshot, cfg, pinned)
+        downloads = {pool.submit(download, u, dest=dest, collector=c): (c, u)
+                     for c, u, dest in tasks}
+        name, servers = snapshot.result()
+        parses = {}
+        while downloads or parses:
+            done, _ = wait([*downloads, *parses], return_when=FIRST_COMPLETED)
+            for future in done:
+                if future in downloads:
+                    c, url = downloads.pop(future)
+                    job = pool.submit(_parse_to_csv, future.result(), c, family, limit, servers)
+                    parses[job] = (c, url)
+                else:
+                    c, url = parses.pop(future)
+                    load(c, url, *future.result())
+    return name
 
 
 def ingest(
@@ -570,12 +597,6 @@ def ingest(
 
     # 2) 解析(下载+解析+写 CSV)。多任务时按采集点并行(进程绕开 GIL); 子进程不碰 DuckDB, fork 安全。
     #    CSV 由父进程**串行**灌库(单 DuckDB 连接)。
-    from . import peeringdb
-    try:
-        servers = peeringdb.route_servers(cfg)
-    except Exception as e:
-        util.log(f"  PeeringDB RS 识别不可用: {e}", err=True)
-        servers = {}
     total_prefix = total_rows = 0
 
     def _load(collector: str, u: Optional[str], csv_path: str, n_prefix: int, n_rows: int) -> None:
@@ -590,27 +611,11 @@ def ingest(
                 store.set_meta(con, f"mrt_snap_{collector}", snap)   # 该采集点数据的真实快照时刻(UTC epoch)
         store.set_meta(con, f"ingest_ts_{collector}", now)            # 本机灌入此采集点的时刻
 
-    if len(tasks) <= 1:
-        for c, u, dest in tasks:
-            mf = download(u, dest=dest, collector=c) if u is not None else dest
-            csv_path, p, r = _parse_to_csv(mf, c, family, limit, servers)
-            _load(c, u, csv_path, p, r)
-    else:
-        import multiprocessing
-        from concurrent.futures import ProcessPoolExecutor, as_completed
-        nw = min(len(tasks), max(1, (os.cpu_count() or 4)))
-        util.log(f"  并行解析 {len(tasks)} 个采集点(workers={nw})")
-        # 显式用 fork: Py3.14 起默认 forkserver/spawn 会**重导入入口模块**(子进程跑别的命令)且不继承
-        #   monkeypatch; fork 直接复制内存(子进程纯 Python 解析, 不碰 DuckDB 连接), 简单且日志时间戳连续。
-        with ProcessPoolExecutor(max_workers=nw,
-                                 mp_context=multiprocessing.get_context("fork")) as ex:
-            futs = {ex.submit(_download_and_parse, c, u, dest, family, limit, servers): u
-                    for c, u, dest in tasks}
-            for fut in as_completed(futs):
-                u = futs[fut]
-                collector, csv_path, p, r = fut.result()
-                _load(collector, u, csv_path, p, r)
-
+    # A partial refresh retains other collectors' RS observations. Use their
+    # PeeringDB snapshot until the next full refresh, including during export.
+    pinned = store.get_meta(con, "peeringdb_dump") if only_set else None
+    dump_name = _process_ribs(tasks, cfg, pinned or None, family, limit, _load)
+    store.set_meta(con, "peeringdb_dump", dump_name)
     fin = store.finalize(con)
     store.set_meta(con, "ingest_ts", now)
     store.set_meta(con, "collectors", ",".join(collectors(cfg)))
