@@ -25,7 +25,7 @@
           <li><a href={'/' + p[0] + lq}>{p[0]}</a><span class="cc">{p[1]}</span></li>
         {/each}
       </ul>
-      {#if (v4 || 0) + (v6 || 0) > prefixes.length}<p class="seo-more"><a href={'/' + asn + lq}>{x.prefixesMore}</a></p>{/if}
+      {#if (v4 || 0) + (v6 || 0) > prefixes.length}<p class="seo-more">{x.prefixesMore}</p>{/if}
     </section>
   {/if}
 </article>

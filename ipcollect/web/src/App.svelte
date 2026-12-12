@@ -54,11 +54,29 @@
   // 在 SPA 接管前保存详情页的 SSR 文案。校验 canonical，避免离线时复用其它 URL 的缓存壳。
   const description = document.querySelector('meta[name="description"]')
   const canonical = document.querySelector('link[rel="canonical"]')
-  const landing = document.getElementById('seo-shell') && canonical && description
+  const shell = document.getElementById('seo-shell')
+  const landing = shell && canonical && description
     && !document.querySelector('meta[name="robots"][content*="noindex"]')
     && /^\/(?:\d+\/?|asset\/.+)$/.test(location.pathname) && new URL(canonical.href).pathname === location.pathname
     ? { path: location.pathname, lang: document.documentElement.lang, title: document.title, desc: description.content }
     : null
+
+  // A language change or in-app navigation can select a detail without matching SSR text.
+  function pageDescription() {
+    const a = S.asnView
+    if (S.detailKind === 'asn' && a) {
+      const name = `AS${a.asn}${a.name ? ' ' + a.name : ''}`
+      if (a.count4 == null) return `${name} · ${t('graph_title')}`
+      return S.lang === 'zh'
+        ? `${name} 通告了 ${a.count4} 个 IPv4 前缀和 ${a.count6} 个 IPv6 前缀。查看 BGP 邻居和 AS_PATH。`
+        : `${name} announces ${a.count4} IPv4 and ${a.count6} IPv6 prefixes. Explore its BGP neighbors and AS paths.`
+    }
+    if (S.mode === 'asset' && S.asset) {
+      const key = S.asset.key || S.asset.input
+      return S.lang === 'zh' ? `查看 IRR AS-SET ${key} 的成员和客户锥。` : `Explore the members and customer cone of IRR AS-SET ${key}.`
+    }
+    return t('page_desc')
+  }
 
   $effect(() => {
     const lang = S.lang === 'zh' ? 'zh-CN' : 'en'
@@ -67,31 +85,52 @@
     void S.nav.idx
     const useLanding = landing && landing.path === location.pathname && landing.lang === lang
     document.title = useLanding ? landing.title : pageTitle()
-    if (description) description.content = useLanding ? landing.desc : t('page_desc')
+    if (description) description.content = useLanding ? landing.desc : pageDescription()
   })
 
-  // ── 边缘 SSR(#seo-shell)无缝接管 ───────────────────────────────────────────
-  // _worker.js 给爬虫/直达落地者注入了全屏覆盖的 #seo-shell(含真实内容)。SPA 在此处「同壳接管」:
-  // 当对应视图的实时内容就绪后移除该覆盖层, 露出 app —— 同 URL、无跳转、内容优先(加载期看到的是内容而非转圈)。
-  // **仅 DOM id 约定, 不 import seo/**(单向依赖)。纯静态/本地 dev 无 #seo-shell 时全为 no-op。
-  let _seoGone = false
-  function dropSeo() { if (!_seoGone) { _seoGone = true; document.getElementById('seo-shell')?.remove() } }
+  // Keep the readable landing page until the specific view (not just WASM) is ready.
+  const status = shell?.querySelector('.seo-load')
+  const openApp = status?.querySelector('button')
+  const app = document.getElementById('app')
+  let slowTimer
+  function dropSeo() {
+    clearTimeout(slowTimer)
+    shell?.remove()
+    app.inert = false
+  }
+  function keepSnapshot() {
+    if (!status || !openApp) return dropSeo()
+    status.querySelector('.seo-spin')?.remove()
+    status.querySelector('[role=status]').textContent = S.lang === 'zh'
+      ? '交互数据加载失败，当前显示采集快照。'
+      : 'Interactive data unavailable. Showing the routing snapshot.'
+    openApp.hidden = false
+  }
   $effect(() => {
-    if (_seoGone) return
-    if (S.fatal || S.notFound) return dropSeo()                     // 出错 / 404 -> 让 app 的对应态显示
-    if (S.view === 'whois' || S.view === 'trace') return dropSeo()  // 即时视图: 立刻接管
-    if (S.view === 'routing') {
-      if (S.loading) return                                         // 引擎加载中: 继续展示 SSR 内容
-      if (S.detailKind === 'asn') { if (S.asnView && !S.asnView.loading) dropSeo(); return }
-      if (S.detailKind === 'prefix') { if (S.insight && !S.insight.loading) dropSeo(); return }
-      if (S.mode === 'asset') { if (S.asset && !S.asset.loading) dropSeo(); return }
-      dropSeo()                                                     // 路由分析空落地页等已就绪
+    if (!shell?.isConnected) return
+    void S.nav.idx
+    if (S.notFound || S.view !== 'routing' || (landing && landing.path !== location.pathname)) return dropSeo()
+    if (S.fatal) return landing ? keepSnapshot() : dropSeo()
+    if (S.loading) return
+    if (landing) {
+      const detail = landing.path.startsWith('/asset/') ? S.asset : S.asnView
+      if (!detail || detail.loading) return
+      if (detail.error || detail.unavailable || detail.notfound) return keepSnapshot()
     }
+    dropSeo()
   })
 
   onMount(async () => {
     applyTheme(localStorage.getItem('ipc-theme') || 'auto')
-    setTimeout(dropSeo, 12000)   // 兜底: 引擎卡住/异常时, 覆盖层最多 12s 后也移除, 绝不长期遮挡 app
+    if (shell?.isConnected) {
+      app.inert = true
+      if (status) status.hidden = false
+      if (openApp) openApp.onclick = dropSeo
+      slowTimer = setTimeout(() => {
+        if (landing && openApp) openApp.hidden = false
+        else dropSeo()
+      }, 12000)
+    }
 
     S.advWhois = localStorage.getItem('ipc-adv-whois') === '1'   // 「高级搜索」记忆态
     S.probePinned = localStorage.getItem('ipc-probe-pinned') !== '0'   // 首页探测卡片默认显示(记忆态, 默认开)

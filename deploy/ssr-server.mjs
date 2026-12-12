@@ -51,7 +51,11 @@ const env = {
 
 // 把请求交给 worker;worker 内部已全程 fail-safe(异常 → env.ASSETS)。这里再兜一层。
 async function ssr(request) {
-  try { return await worker.fetch(request, env) }
+  try {
+    // Data deploys replace meta.json last and do not restart this process.
+    env.DATA_VERSION = statSync(path.join(DATA_DIR, 'meta.json'), { throwIfNoEntry: false })?.mtimeMs
+    return await worker.fetch(request, env)
+  }
   catch { return new Response(await indexHtml(), {
     status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } }) }
 }

@@ -20,26 +20,20 @@ export function asnText(lang, d) {
     nm, brand, heading,
     v4label: zh ? 'IPv4 前缀' : 'IPv4 prefixes',
     v6label: zh ? 'IPv6 前缀' : 'IPv6 prefixes',
-    peerLabel: zh ? '邻居(Peers)' : 'Peers',
+    peerLabel: zh ? '观测邻居' : 'Neighbors',
     orgLabel: zh ? '运营组织' : 'Organization',
     prefixesLabel: zh ? `AS${d.asn} 通告的前缀` : `Prefixes announced by AS${d.asn}`,
-    prefixesMore: zh ? `在 ${brand} 查看全部 ${total} 个前缀 →` : `View all ${total} prefixes on ${brand} →`,
+    prefixesMore: zh ? `共观测到 ${total} 个通告前缀，以上为部分列表。` : `Showing a sample of ${total} observed prefixes.`,
     summary: zh
-      ? `自治系统 AS${d.asn}${nm ? `(${nm})` : ''} 在全球 BGP 路由表中作为 origin 通告 `
-        + `${d.v4 || 0} 个 IPv4 前缀和 ${d.v6 || 0} 个 IPv6 前缀(共 ${total} 个),观测到 ${peers} 个邻居(peers)。`
-        + `在 ${brand} 查看其通告前缀、回程 AS_PATH、上下游邻居(provider/peer/customer)与对等关系。`
-      : `Autonomous System AS${d.asn}${nm ? ` (${nm})` : ''} originates ${d.v4 || 0} IPv4 `
-        + `and ${d.v6 || 0} IPv6 prefixes (${total} total) and is seen with ${peers} peers in the global BGP routing table. `
-        + `Explore its announced prefixes, backhaul AS_PATH, upstream/peer/downstream neighbors and peering on ${brand}.`,
+      ? `在 ${brand} 采集的 BGP 路由中，AS${d.asn} 作为 origin asn 通告了 ${total} 个前缀。下方统计按地址族列出前缀数，邻居数来自 AS_PATH 中与该网络直接相邻的自治系统。`
+      : `AS${d.asn} originates ${total} prefixes in the BGP routes observed by ${brand}. The neighbor count includes distinct networks adjacent to AS${d.asn} in the observed AS paths.`,
     cta: zh ? '正在加载交互式 BGP 分析…' : 'Loading interactive BGP analysis…',
     title: zh
       ? `AS${d.asn}${nm ? ' ' + nm : ''} — BGP 路由 · 通告前缀 · 邻居 · ${brand}`
       : `AS${d.asn}${nm ? ' ' + nm : ''} — BGP routing · prefixes · neighbors · ${brand}`,
     desc: zh
-      ? `AS${d.asn}${nm ? `(${nm})` : ''} 的 BGP 洞察:${d.v4 || 0} 个 IPv4 + ${d.v6 || 0} 个 IPv6 通告前缀、`
-        + `${peers} 个邻居、回程 AS_PATH 与对等关系。${brand} 全球 BGP/IP/ASN 情报。`
-      : `BGP insights for AS${d.asn}${nm ? ` (${nm})` : ''}: ${d.v4 || 0} IPv4 + ${d.v6 || 0} IPv6 prefixes, `
-        + `${peers} peers, backhaul AS_PATH and peering. Global BGP/IP/ASN intelligence on ${brand}.`,
+      ? `AS${d.asn}${nm ? `（${nm}）` : ''} 通告了 ${d.v4 || 0} 个 IPv4 前缀和 ${d.v6 || 0} 个 IPv6 前缀。查看 ${brand} 观测到的 ${peers} 个 BGP 邻居、前缀列表和 AS_PATH。`
+      : `AS${d.asn}${nm ? ` (${nm})` : ''} announces ${d.v4 || 0} IPv4 and ${d.v6 || 0} IPv6 prefixes. Explore its prefixes, ${peers} observed BGP neighbors and AS paths on ${brand}.`,
   }
 }
 

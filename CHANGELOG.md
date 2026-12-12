@@ -8,6 +8,9 @@ Feature-level changelog for PEER.AS. Only **user-facing functional changes** are
 
 ## 2026-12-12
 
+- **改进：ASN 和 AS-SET 首屏可直接阅读。** 加载交互式分析时即可查看采集快照和打开相关链接。交互数据加载失败时仍可阅读快照。
+  **Improved: ASN and AS-SET pages show a readable snapshot immediately.** Follow links and explore the snapshot while interactive analysis loads, even if the interactive data fails to load.
+
 - **新增：IX 路由服务器视角。** 前缀路由图可切换到采集点直连的 IX RS，查看完整观测路径。虚线标示 RS 会话，不增加 AS_PATH 跳数。
   **New: IX route server views.** Switch the prefix graph to a collector’s direct IX route server feed to see the full observed paths. The dashed RS link adds no AS_PATH hop.
 
