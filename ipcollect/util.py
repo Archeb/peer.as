@@ -141,6 +141,50 @@ def valid_dump(path: Path, *, gzip_file: bool) -> bool:
         return False
 
 
+def _download_ftp_gzip(url: str, out, timeout: int) -> None:
+    """Resume stalled RADB transfers only while the remote snapshot is unchanged."""
+    import ftplib
+    from urllib.parse import unquote, urlsplit
+
+    remote = urlsplit(url)
+    path = unquote(remote.path)
+    previous = None
+    for attempt in range(4):
+        try:
+            with ftplib.FTP() as ftp:
+                ftp.connect(remote.hostname, remote.port or 21, timeout=min(timeout, 90))
+                ftp.login(unquote(remote.username or ""), unquote(remote.password or ""))
+                ftp.voidcmd("TYPE I")
+                try:
+                    size = ftp.size(path)
+                    stamp = ftp.sendcmd("MDTM " + path)
+                    identity = (size, stamp) if size and stamp.startswith("213 ") else None
+                except ftplib.error_perm:  # Optional SIZE/MDTM unsupported.
+                    size = identity = None
+                if identity is None or identity != previous:
+                    out.seek(0)
+                    out.truncate()
+                previous = identity
+                offset = out.tell()
+                if size is not None and offset == size:
+                    return
+                try:
+                    ftp.retrbinary("RETR " + path, out.write, rest=offset or None)
+                except ftplib.error_perm:
+                    if not offset:
+                        raise
+                    previous = None  # REST unsupported, restart on the next connection.
+                    raise
+                if size is not None and out.tell() != size:
+                    raise EOFError("short FTP transfer")
+                return
+        except ftplib.all_errors:
+            if attempt == 3:
+                raise
+            log(f"  ! FTP 传输中断，重新连接 ({attempt + 1}/3)，已接收 {out.tell()} 字节", err=True)
+            time.sleep(2 ** attempt)
+
+
 def download_file(url: str, dest, *, reuse: bool = False, timeout: int = 600) -> bool:
     """Stream an IRR/AS-SET file to a sibling temporary file, then atomically publish it."""
     import shutil
@@ -157,7 +201,9 @@ def download_file(url: str, dest, *, reuse: bool = False, timeout: int = 600) ->
     try:
         with tempfile.NamedTemporaryFile(dir=dest.parent, prefix=dest.name + ".", delete=False) as f:
             tmp = Path(f.name)
-            if url.lower().startswith("ftp://"):
+            if gzip_file and url.lower().startswith("ftp://"):
+                _download_ftp_gzip(url, f, timeout)
+            elif url.lower().startswith("ftp://"):
                 with urllib.request.urlopen(url, timeout=timeout) as r:
                     shutil.copyfileobj(r, f, length=1 << 20)
             else:

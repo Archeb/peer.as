@@ -19,20 +19,20 @@ class DumpTests(unittest.TestCase):
         self.good = gzip.compress(b"as-set: AS-TEST\nmembers: AS123\nsource: RADB\n\n")
         self.cfg = {"asset_sources": [("RADB", self.url)]}
 
-    @patch("urllib.request.urlopen")
+    @patch("ipcollect.util._download_ftp_gzip")
     def test_repair_large_truncated_cache(self, get):
         self.dest.write_bytes(gzip.compress(os.urandom(2048))[:-4])
-        get.return_value = io.BytesIO(self.good)
+        get.side_effect = lambda url, out, timeout: out.write(self.good)
         self.assertTrue(util.download_file(self.url, self.dest, reuse=True))
         self.assertTrue(util.download_file(self.url, self.dest, reuse=True))
         self.assertEqual(self.dest.read_bytes(), self.good)
         get.assert_called_once()
 
-    @patch("urllib.request.urlopen")
+    @patch("ipcollect.util._download_ftp_gzip")
     def test_bad_refresh_keeps_old_dump(self, get):
         self.dest.write_bytes(self.good)
         os.utime(self.dest, (0, 0))
-        get.return_value = io.BytesIO(self.good[:-3])
+        get.side_effect = lambda url, out, timeout: out.write(self.good[:-3])
         with patch("ipcollect.irr.IRR_DIR", self.dir):
             sets, sources = asset._collect_peeras(self.cfg)
         get.assert_called_once()
@@ -41,9 +41,9 @@ class DumpTests(unittest.TestCase):
         self.assertEqual(self.dest.read_bytes(), self.good)
         self.assertEqual(list(self.dir.iterdir()), [self.dest])
 
-    @patch("urllib.request.urlopen")
+    @patch("ipcollect.util._download_ftp_gzip")
     def test_corrupt_download_not_published(self, get):
-        get.return_value = io.BytesIO(self.good[:-2])
+        get.side_effect = lambda url, out, timeout: out.write(self.good[:-2])
         self.assertFalse(util.download_file(self.url, self.dest))
         self.assertFalse(self.dest.exists())
 
@@ -84,3 +84,26 @@ class DumpTests(unittest.TestCase):
             self.assertEqual(meta["count"], 1)
             self.assertEqual(meta["cached_files"], [dump.name])
             self.assertIn(",123,TEST", irr.ROUTE_CSV.read_text())
+
+    @patch("time.sleep")
+    @patch("ftplib.FTP")
+    def test_ftp_resume_checks_remote_identity(self, factory, sleep):
+        ftp = factory.return_value.__enter__.return_value
+        ftp.size.return_value = len(self.good)
+        for stamp, expected in (("213 1", 10), ("213 2", None)):
+            with self.subTest(stamp=stamp):
+                ftp.sendcmd.side_effect = ["213 1", stamp]
+                offsets = []
+
+                def transfer(cmd, write, rest):
+                    offsets.append(rest)
+                    if len(offsets) == 1:
+                        write(self.good[:10])
+                        raise TimeoutError()
+                    write(self.good[rest:])
+
+                ftp.retrbinary.side_effect = transfer
+                out = io.BytesIO()
+                util._download_ftp_gzip(self.url, out, 90)
+                self.assertEqual(offsets, [None, expected])
+                self.assertEqual(out.getvalue(), self.good)
