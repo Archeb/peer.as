@@ -51,12 +51,23 @@
     return t('page_title')
   }
 
-  // 随语言/详情本地化 <head>: title / lang / description (切英文时 title 也变英文; 切详情时 title 变成正在看的对象)。
+  // 在 SPA 接管前保存详情页的 SSR 文案。校验 canonical，避免离线时复用其它 URL 的缓存壳。
+  const description = document.querySelector('meta[name="description"]')
+  const canonical = document.querySelector('link[rel="canonical"]')
+  const landing = document.getElementById('seo-shell') && canonical && description
+    && !document.querySelector('meta[name="robots"][content*="noindex"]')
+    && /^\/(?:\d+\/?|asset\/.+)$/.test(location.pathname) && new URL(canonical.href).pathname === location.pathname
+    ? { path: location.pathname, lang: document.documentElement.lang, title: document.title, desc: description.content }
+    : null
+
   $effect(() => {
-    document.documentElement.lang = S.lang === 'zh' ? 'zh-CN' : 'en'
-    document.title = pageTitle()
-    const d = document.querySelector('meta[name="description"]')
-    if (d) d.setAttribute('content', t('page_desc'))
+    const lang = S.lang === 'zh' ? 'zh-CN' : 'en'
+    document.documentElement.lang = lang
+    // pushState / popstate 通过 nav.idx 触发更新，返回初始详情时恢复其标题和摘要。
+    void S.nav.idx
+    const useLanding = landing && landing.path === location.pathname && landing.lang === lang
+    document.title = useLanding ? landing.title : pageTitle()
+    if (description) description.content = useLanding ? landing.desc : t('page_desc')
   })
 
   // ── 边缘 SSR(#seo-shell)无缝接管 ───────────────────────────────────────────
