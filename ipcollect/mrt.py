@@ -1,9 +1,6 @@
-"""MRT (RIPE rrc00 RIB) 下载 + 快速流式解析 + 入库。
+"""MRT TABLE_DUMP_V2 (RFC 6396) 全表流式解析。
 
-自写的 TABLE_DUMP_V2 二进制解析 (RFC 6396), 比 mrtparse 快很多:
-  * 流式 gzip, 不解压全表进内存;
-  * 焦点 ASN 的 4 字节大端模式作前置过滤, 跳过 99% 不相关前缀;
-  * 只对命中的前缀做完整属性解析。
+按采集点下载与解析，进程内缓存重复 AS_PATH 的不可变解码结果和 CSV 路径串。
 """
 from __future__ import annotations
 
@@ -12,6 +9,7 @@ import gzip
 import os
 import struct
 import time
+from functools import lru_cache
 from typing import Callable, Iterator, Optional
 
 from . import bgp, peeringdb, store, util
@@ -267,36 +265,55 @@ def _parse_peer_index(body: bytes) -> list[tuple[Optional[int], Optional[str]]]:
     return peers
 
 
-def _parse_as_path_value(val: bytes) -> list[int]:
-    asns: list[int] = []
-    i, n = 0, len(val)
+# Cache only ordinary paths. A single long or malformed attribute must not
+# occupy a large slot for the lifetime of a parser process.
+_CACHE_BYTES = 256
+_RIB_ENTRY = struct.Struct("!H4xH")
+_RIB_ADDPATH_ENTRY = struct.Struct("!H8xH")
+
+
+def _decode_segments(val: bytes) -> tuple[int, ...]:
+    n = len(val)
+    if n >= 2 and n == 2 + 4 * val[1]:
+        return struct.unpack_from(f"!{val[1]}I", val, 2)
+    # Multiple segments or a truncated tail: preserve all complete ASNs in order.
+    out = []
+    i = 0
     while i + 2 <= n:
-        seg_len = val[i + 1]
+        count = val[i + 1]
         i += 2
-        for _ in range(seg_len):
-            if i + 4 > n:
-                return asns
-            asns.append(int.from_bytes(val[i:i + 4], "big"))
-            i += 4
-    return asns
+        available = min(count, (n - i) // 4)
+        out.extend(struct.unpack_from(f"!{available}I", val, i))
+        if available < count:
+            break
+        i += 4 * count
+    return tuple(out)
 
 
-def _parse_attrs_aspath(attrs: bytes) -> list[int]:
+_cached_segments = lru_cache(maxsize=65536)(_decode_segments)
+
+
+def _parse_as_path_value(val: bytes) -> tuple[int, ...]:
+    return _cached_segments(val) if len(val) <= _CACHE_BYTES else _decode_segments(val)
+
+
+def _parse_attrs_aspath(attrs: bytes) -> tuple[int, ...]:
     i, n = 0, len(attrs)
     while i + 3 <= n:
-        flags = attrs[i]
-        tcode = attrs[i + 1]
+        flags, tcode = attrs[i], attrs[i + 1]
         i += 2
         if flags & 0x10:  # extended length
             if i + 2 > n:
                 break
-            alen = int.from_bytes(attrs[i:i + 2], "big"); i += 2
+            alen = (attrs[i] << 8) | attrs[i + 1]
+            i += 2
         else:
-            alen = attrs[i]; i += 1
-        val = attrs[i:i + alen]; i += alen
+            alen = attrs[i]
+            i += 1
         if tcode == ATTR_AS_PATH:
-            return _parse_as_path_value(val)
-    return []
+            return _parse_as_path_value(attrs[i:i + alen])
+        i += alen
+    return ()
 
 
 def _parse_rib_body(body: bytes, addpath: bool):
@@ -307,16 +324,12 @@ def _parse_rib_body(body: bytes, addpath: bool):
     entry_count = int.from_bytes(body[off:off + 2], "big"); off += 2
     entries = []
     n = len(body)
+    header = _RIB_ADDPATH_ENTRY if addpath else _RIB_ENTRY
     for _ in range(entry_count):
-        if off + 2 > n:
+        if off + header.size > n:
             break
-        peer_index = int.from_bytes(body[off:off + 2], "big"); off += 2
-        if addpath:
-            off += 4
-        off += 4  # originated_time
-        if off + 2 > n:
-            break
-        attrlen = int.from_bytes(body[off:off + 2], "big"); off += 2
+        peer_index, attrlen = header.unpack_from(body, off)
+        off += header.size
         attrs = body[off:off + attrlen]; off += attrlen
         asns = _parse_attrs_aspath(attrs)
         entries.append((peer_index, asns))
@@ -328,10 +341,11 @@ def iter_prefixes(
     keep_pred: Optional[Callable[[int, int, int], bool]] = None,
     limit: Optional[int] = None,
     on_progress: Optional[Callable[[int, int], None]] = None,
+    *, immutable_paths: bool = False,
 ) -> Iterator[dict]:
     """流式解析 RIB, 产出**全部**前缀(全表)。
 
-    keep_pred(start,end,family) 可进一步过滤(如只收 v4 / 某国家)。
+    keep_pred(start,end,family) 可进一步过滤。immutable_paths 供入库复用 tuple，默认仍返回独立列表。
     """
     peers: list[tuple] = []
     scanned = 0
@@ -377,7 +391,7 @@ def iter_prefixes(
                     continue
                 pas, pip = peers[peer_index] if peer_index < len(peers) else (None, None)
                 origins.add(asns[-1])
-                paths.append({"peer_asn": pas, "peer_ip": pip, "asns": asns})
+                paths.append({"peer_asn": pas, "peer_ip": pip, "asns": asns if immutable_paths else list(asns)})
             kept += 1
             yield {
                 "prefix": cidr, "start": start, "end": end, "family": family,
@@ -409,6 +423,15 @@ def _snap_ts(url: str) -> Optional[int]:
         return None
 
 
+def _path_strings(asns: tuple[int, ...]) -> tuple[str, str]:
+    raw = " ".join(map(str, asns))
+    clean = bgp.clean_path(asns)
+    return raw, raw if len(clean) == len(asns) else " ".join(map(str, clean))
+
+
+_cached_strings = lru_cache(maxsize=65536)(_path_strings)
+
+
 def _parse_to_csv(mrt_file: str, collector: str, family: Optional[int],
                   limit: Optional[int], servers=None) -> tuple[str, int, int]:
     """解析单个 collector 的 RIB 本地文件, 把去重后的 (prefix,path) 行写到临时 CSV。
@@ -432,7 +455,7 @@ def _parse_to_csv(mrt_file: str, collector: str, family: Optional[int],
         servers = None
     n_prefix = n_rows = 0
     for rec in iter_prefixes(mrt_file, keep_pred=keep_pred,
-                             limit=limit, on_progress=progress):
+                             limit=limit, on_progress=progress, immutable_paths=True):
         # 去重键 = **原始 path(含 prepend)**: 仅 prepend 次数不同的路径视为不同观测(保留 inbound TE 信号)。
         # path_clean(折叠连续重复)随行携带, 供搜索/邻接/展示折叠; path_len 取**原始**长度(BGP 选路真实口径)。
         dedup: dict[str, list] = {}   # path_raw -> [path_clean, raw_len, origin, n_peers]
@@ -443,16 +466,14 @@ def _parse_to_csv(mrt_file: str, collector: str, family: Optional[int],
                 asns = asns[1:]
             if not asns:
                 continue
-            clean = bgp.clean_path(asns)
-            if not clean:
-                continue
-            raw_key = " ".join(map(str, asns))
+            raw_key, clean_str = (_cached_strings(asns) if len(asns) <= _CACHE_BYTES // 4
+                                  else _path_strings(asns))
             # Keep the original path intact. A direct RS feed is a separate observation.
             if servers and (ix := servers.get((p["peer_asn"], p["peer_ip"]))):
                 w.rs.writerow((rec["prefix"], raw_key, collector, p["peer_asn"], ix))
             d = dedup.get(raw_key)
             if d is None:
-                dedup[raw_key] = [" ".join(map(str, clean)), len(asns), asns[-1], 1]
+                dedup[raw_key] = [clean_str, len(asns), asns[-1], 1]
             else:
                 d[3] += 1
         if not dedup:
