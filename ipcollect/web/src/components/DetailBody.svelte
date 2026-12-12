@@ -93,9 +93,9 @@
     <!-- 库内无可见路径: 该 IP 未被任何采集点观测到, 用占位替代路由图/路径/父子段三节。 -->
     <div class="nopath">{t('no_visible_path')}</div>
   {:else}
-  <h3 class="dsec" data-sec="graph">{t('graph_title')}{ins.rs?.length ? ' / IX RS' : ''}</h3>
+  <h3 class="dsec" data-sec="graph">{t('graph_title')}</h3>
   {#key ins.prefix}
-  <PathGraph rec={{ paths: ins.paths, rs: ins.rs, origin_asn: ins.origin_asn, origins: ins.origins?.map(o => o.asn), prefix: ins.prefix }} />
+  <PathGraph rec={{ paths: ins.paths, pid: ins.pid, origin_asn: ins.origin_asn, origins: ins.origins?.map(o => o.asn), prefix: ins.prefix }} />
   {/key}
 
   <div class="rel" data-sec="rel">

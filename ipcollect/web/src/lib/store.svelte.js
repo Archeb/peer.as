@@ -3,6 +3,7 @@ export const S = $state({
   meta: null,
   asnNames: {},            // 全量 ASN -> 名(APNIC autnums + 注册表覆盖); 开机 fetch asnames.json
   asnOrg: {},              // ASN -> organization(GeoLite2-ASN); 开机 fetch asnorg.json
+  showIxRs: false,         // 全局路由图开关，App.onMount 恢复浏览器偏好
   ready: false,            // DuckDB-WASM 就绪
   edge: 'cf',              // 'cf' | 'cn'：数据/wasm 宿主(configure 选定)；cn=正用中国优化 VPS
   lang: 'zh',

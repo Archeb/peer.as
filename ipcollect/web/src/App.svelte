@@ -132,6 +132,7 @@
       }, 12000)
     }
 
+    S.showIxRs = localStorage.getItem('ipc-show-ix-rs') === '1'
     S.advWhois = localStorage.getItem('ipc-adv-whois') === '1'   // 「高级搜索」记忆态
     S.probePinned = localStorage.getItem('ipc-probe-pinned') !== '0'   // 首页探测卡片默认显示(记忆态, 默认开)
     const qp = new URLSearchParams(location.search)

@@ -2,9 +2,9 @@
   import { S } from '../lib/store.svelte.js'
   import { tick } from 'svelte'
   import Fa from 'svelte-fa'
-  import { iClose, iZoomIn, iZoomOut, iCopy, iDownload, iCheck } from '../lib/icons.js'
+  import { iNet, iClose, iZoomIn, iZoomOut, iCopy, iDownload, iCheck } from '../lib/icons.js'
   import { truncToTier1, asnName, TIER1 } from '../lib/bgp.js'
-  import { showAsn } from '../lib/queries.js'
+  import { loadRouteServers, showAsn } from '../lib/queries.js'
   let { rec } = $props()
   const goKey = (e, asn) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); showAsn(asn) } }
 
@@ -222,13 +222,39 @@
     return { d: `M${x1.toFixed(1)},${y1.toFixed(1)} C${mx},${y1.toFixed(1)} ${mx},${y2.toFixed(1)} ${x2.toFixed(1)},${y2.toFixed(1)}`, cls, sw }
   }
   const ek2 = (au, du, av, dv) => au + ':' + du + '>' + av + ':' + dv   // 边键: 上游asn:距离 > 下游asn:距离
-  let source = $state('')
-  let tierPaths = $derived((rec.paths || []).filter(p => p.asns?.some(a => TIER1.has(a))))
-  let rs = $derived(rec.rs?.find(r => r.key === source) || (!tierPaths.length && rec.rs?.[0]))
-  function compute(rec, rs) {
-    // A direct RS feed has its own view, including paths with no Tier-1.
-    const raw = rs ? rs.paths : tierPaths
-    const visiblePath = p => rs ? rawOf(p) : truncToTier1(rawOf(p))
+  const hasRs = $derived(!!S.meta?.files?.rs_paths_pid?.length && rec.pid != null)
+  const zh = $derived(S.lang === 'zh')
+  let feeds = $state.raw(null)
+  let failed = $state(false)
+  const enabled = $derived(hasRs && S.showIxRs)
+  const rsLabel = $derived(zh ? '显示 IX 路由服务器（全局）' : 'Show IX route servers (global)')
+  function toggleRs() {
+    selected = hovered = null
+    failed = false
+    S.showIxRs = !S.showIxRs
+    if (full && !g) closeFull()
+    localStorage.setItem('ipc-show-ix-rs', S.showIxRs ? '1' : '0')
+  }
+  // DetailBody keys this component by prefix. Keep fetched rows for repeated toggles.
+  $effect(() => {
+    if (!enabled || feeds || failed) return
+    let cancelled = false
+    loadRouteServers(rec.pid).then(rows => {
+      if (!cancelled) feeds = rows
+    }).catch(() => { if (!cancelled) failed = true })
+    return () => { cancelled = true }
+  })
+
+  function compute(rec, rsPaths) {
+    const tierPaths = (rec.paths || []).filter(p => p.asns?.some(a => TIER1.has(a)))
+    const raw = [...tierPaths, ...rsPaths]
+    const visiblePath = p => p.feed ? p.asns : truncToTier1(rawOf(p))
+    // A matching raw path already includes the RS peer in its aggregate.
+    // Only the part beyond the first Tier-1 can add weight to the existing graph.
+    const covered = new Map()
+    if (rsPaths.length) {
+      for (const p of tierPaths) covered.set(rawOf(p).join(' '), visiblePath(p).length)
+    }
     if (!raw.length) return null
     // origin 高亮集: MOAS 时多个 origin 都高亮(rec.origins); 否则退化为单 origin / 路径末端。
     const originSet = new Set((rec.origins && rec.origins.length) ? rec.origins
@@ -248,19 +274,24 @@
       const seq = []                                                 // origin → 上游: [{asn,d}]
       for (let i = n - 1, d = 0; i >= 0; i--, d++) { if (seq.length && seq[seq.length - 1].asn === a[i]) continue; seq.push({ asn: a[i], d }) }
       for (const s of seq) { if (!cellD.has(s.asn)) cellD.set(s.asn, new Set()); cellD.get(s.asn).add(s.d) }
-      if (rs) {
-        const first = seq.at(-1)
-        starts.set(first.asn + ':' + first.d, { ...first, repeats: n - first.d })
-      }
       const ek = []
+      const coveredLength = p.feed ? covered.get(a.join(' ')) || 0 : 0
+      if (p.feed) {
+        const first = seq.at(-1)
+        const key = `rs:${first.asn}:${first.d}:${n}`
+        if (!starts.has(key)) starts.set(key, { ...first, key, repeats: n - first.d, sources: [] })
+        starts.get(key).sources.push(p.feed)
+        ek.push(key)
+      }
       for (let j = 0; j < seq.length - 1; j++) {
         const lo = seq[j], hi = seq[j + 1]                           // lo 靠 origin(小 d), hi 靠上游(大 d)
         const k = ek2(hi.asn, hi.d, lo.asn, lo.d)
-        edgeW.set(k, (edgeW.get(k) || 0) + w)
+        edgeW.set(k, (edgeW.get(k) || 0) + (hi.d < coveredLength ? 0 : w))
         if (!edgeMeta.has(k)) edgeMeta.set(k, { au: hi.asn, du: hi.d, av: lo.asn, dv: lo.d, span: hi.d - lo.d })
         ek.push(k)
       }
       const pas = new Set(seq.map(s => s.asn)), pcells = seq.map(s => s.asn + ':' + s.d)
+      if (p.feed) pas.add(ek[0])
       for (const node of pas) {
         (nodeEdges[node] = nodeEdges[node] || new Set()); for (const k of ek) nodeEdges[node].add(k);
         (nodeCells[node] = nodeCells[node] || new Set()); for (const c of pcells) nodeCells[node].add(c)
@@ -268,7 +299,7 @@
     }
     // 主路径 = 被最多采集点看到(peers)的那条 ⇒ 事实最偏好; 同票优先 is_best, 再取更短。accent 高亮其边。
     let bp = null
-    for (const p of raw) {
+    for (const p of tierPaths) {
       const sc = [p.peers || 0, p.is_best ? 1 : 0, -(p.asns.length)]
       if (!bp || sc[0] > bp.sc[0] || (sc[0] === bp.sc[0] && (sc[1] > bp.sc[1] || (sc[1] === bp.sc[1] && sc[2] > bp.sc[2])))) bp = { p, sc }
     }
@@ -282,7 +313,7 @@
     const asns = [...cellD.keys()]
     let maxD = 0; for (const s of cellD.values()) for (const d of s) if (d > maxD) maxD = d
     const rowP = NH + ROWG, colP = NW + COLG
-    const pad = rs ? 6 : COLG
+    const pad = COLG
     const cx = col => pad + col * colP + NW / 2
     // ── 布局(两步): ① 树序布局定每个 AS 的理想上下顺序; ② 量化到整行网格并居中。 ──
     // 这张图从 origin 向上游基本是一棵树(每个 AS 沿路径只有一个朝 origin 的下游, 可有多个上游)。
@@ -339,7 +370,7 @@
     }
     let maxRow = 0; for (const a of asns) maxRow = Math.max(maxRow, rowOf[a])
     for (const a of asns) Y[a] = HEAD + ROWG / 2 + rowOf[a] * rowP + NH / 2
-    const W = (maxD + (rs ? 1 : 0)) * colP + NW + 2 * pad, H = HEAD + ROWG + (maxRow + 1) * rowP
+    let W = maxD * colP + NW + 2 * pad, H = HEAD + ROWG + (maxRow + 1) * rowP
     // ── 框: 每个 (asn, 距离) 各画一个单列框。同一 AS 的各列因共享一行(Y[asn]) 而天然落在同一行。 ──
     const boxes = [], cellY = Y
     for (const asn of asns) {
@@ -361,15 +392,25 @@
     // 顶部距离轴: 每列一条淡竖线 + 跳数标签
     const axis = []
     for (let d = 0; d <= maxD; d++) axis.push({ x: cx(d), label: distLabel(d) })
-    const feed = { x: cx(maxD + 1), y: (HEAD + H) / 2, lines: [] }
-    for (const first of starts.values()) {
-      const x = cx(first.d) + NW / 2
-      const line = bezier(feed.x - NW / 2, feed.y, x, Y[first.asn], 'rs-line', 1.6)
-      feed.lines.push({ d: line.d, x, y: Y[first.asn], repeats: first.repeats })
+    // RS labels occupy free space beside their first AS, outside the hop model.
+    const endpoints = []
+    for (const start of starts.values()) {
+      const x = cx(start.d + 1), x1 = cx(start.d) + NW / 2
+      const height = 26 + 15 * start.sources.length
+      let y = Y[start.asn]
+      const occupied = [...boxes, ...endpoints].filter(b => b.x === x).sort((a, b) => a.y - b.y)
+      for (const b of occupied) {
+        const gap = ((b.height || NH) + height) / 2 + ROWG
+        if (Math.abs(y - b.y) < gap) y = b.y + gap
+      }
+      const line = bezier(x1, Y[start.asn], x - NW / 2, y)
+      endpoints.push({ ...start, x, y, height, line: line.d, x1, y1: Y[start.asn] })
+      W = Math.max(W, x + NW / 2 + pad)
+      H = Math.max(H, y + height / 2 + ROWG)
     }
-    return { W, H, edges, boxes, axis, nodeEdges, nodeCells, feed }
+    return { W, H, edges, boxes, axis, nodeEdges, nodeCells, endpoints }
   }
-  let g = $derived(compute(rec, rs))
+  let g = $derived(compute(rec, enabled && feeds ? feeds : []))
   // hover/focus 某节点 → 高亮"到这个 node 的所有可达线路", 并在每条边中点显示其 peer 权重。
   // 选中(点击)优先于 hover: 一旦选中, hover 不再改变高亮, 直到点空白处退出。
   let hovered = $state(null)
@@ -378,6 +419,22 @@
   let hoverSet = $derived(active != null && g ? g.nodeEdges[active] : null)
   let hoverCells = $derived(active != null && g ? g.nodeCells[active] : null)
 </script>
+
+{#snippet rsSwitch()}
+  <button class="rs-toggle" title={rsLabel} aria-label={rsLabel} aria-pressed={enabled} onclick={toggleRs}>
+    <Fa icon={iNet} /> IX RS
+  </button>
+{/snippet}
+
+{#snippet rsInfo()}
+  <div class="rs-note" role="status">
+    {#if failed}{zh ? 'IX RS 数据加载失败' : 'IX RS data unavailable'}
+    {:else if !feeds}{zh ? '正在加载 IX RS…' : 'Loading IX RS…'}
+    {:else if !feeds.length}{zh ? '此快照未观测到该前缀的直连 IX RS 路径' : 'No direct IX RS paths observed for this prefix in this snapshot'}
+    {:else}{zh ? '虚线连接直连 RS 会话，RS 不计入跳数。' : 'Dashed RS links show direct sessions and add no AS hops.'}
+    {/if}
+  </div>
+{/snippet}
 
 {#if g}
   {#snippet edge(e, dim, hi)}
@@ -404,19 +461,12 @@
         <line class="gaxis" x1={ax.x} y1="18" x2={ax.x} y2={g.H} />
         <text class="gaxlbl" x={ax.x} y="12">{ax.label}</text>
       {/each}
-      {#if rs}
-        {#each g.feed.lines as line}
-          <path d={line.d} class="rs-line" fill="none" />
-          {#if line.repeats > 1}<text class="gprelbl" x={line.x + 16} y={line.y - 6}>×{line.repeats}</text>{/if}
-        {/each}
-        <g class="rs-node">
-          <title>{rs.collector} · {rs.ix} RS · AS{rs.asn}</title>
-          <text x={g.feed.x - 20} y="12">{rs.collector}</text>
-          <rect x={g.feed.x - NW / 2} y={g.feed.y - NH / 2} width={NW} height={NH} rx="6" />
-          <text x={g.feed.x} y={g.feed.y - 3}>RS · AS{rs.asn}</text>
-          <text x={g.feed.x} y={g.feed.y + 10}>{rs.ix.slice(0, 16)}</text>
+      {#each g.endpoints as end}
+        <g class:gdim={hoverSet && !hoverSet.has(end.key)}>
+          <path d={end.line} class="rs-line" fill="none" />
+          {#if end.repeats > 1}<text class="gprelbl" x={end.x1 + 16} y={end.y1 - 6}>×{end.repeats}</text>{/if}
         </g>
-      {/if}
+      {/each}
       {#if hoverSet}
         <!-- hover 分层重绘: 虚化边/节点(底) → 高亮边(中) → 权重 → 路径节点 → 当前节点(顶), 防遮挡 -->
         {#each g.edges as e}{#if !hoverSet.has(e.key)}{@render edge(e, true, false)}{/if}{/each}
@@ -428,31 +478,34 @@
         {#each g.edges as e}{@render edge(e, false, false)}{/each}
         {#each g.boxes as b}{@render node(b, false, false)}{/each}
       {/if}
+      {#each g.endpoints as end}
+        {@const top = end.y - end.height / 2}
+        {@const label = end.sources.map(r => `${r.ix} RS · AS${r.asn} · ${r.collector}`).join(' / ')}
+        <g class="rs-node" class:gdim={hoverSet && !hoverSet.has(end.key)}
+           role="button" tabindex="0" aria-label={label} aria-pressed={selected === end.key}
+           onmouseenter={() => hovered = end.key} onmouseleave={() => hovered = null}
+           onfocus={() => hovered = end.key} onblur={() => hovered = null}
+           onclick={e => { e.stopPropagation(); if (!justPanned) selected = selected === end.key ? null : end.key }}
+           onkeydown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selected = selected === end.key ? null : end.key } }}>
+          <title>{label}</title>
+          <rect x={end.x - NW / 2} y={top} width={NW} height={end.height} rx="6" />
+          <text x={end.x} y={top + 15}>IX Route Servers</text>
+          {#each end.sources as r, i}
+            <text class="rs-name" x={end.x} y={top + 31 + 15 * i}>{r.ix} · AS{r.asn}</text>
+          {/each}
+        </g>
+      {/each}
     </svg>
   {/snippet}
 
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
-  {#if rec.rs?.length}
-    <div class="rs-tabs">
-      {#if tierPaths.length}
-        <button aria-pressed={!rs} onclick={() => { source = ''; selected = hovered = null }}>Tier-1</button>
-      {/if}
-      {#each rec.rs as r}
-        <button aria-pressed={rs === r} onclick={() => { source = r.key; selected = hovered = null }}>
-          {r.ix} RS · AS{r.asn} · {r.collector}
-        </button>
-      {/each}
-    </div>
-    {#if rs}
-      <p class="rs-note">{S.lang === 'zh' ? '虚线表示采集点直连的路由服务器会话，RS 不计入 AS_PATH 跳数。' : 'The dashed RS link marks the collector’s direct route server session. It adds no AS_PATH hop.'}</p>
-    {/if}
-  {/if}
-  <div class="graphbox" class:feed={!!rs}>
+  <div class="graphbox">
+    {#if hasRs}{@render rsSwitch()}{/if}
     <button class="gfsbtn" onclick={openFull} aria-label="全屏查看" title="全屏查看">
       <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
         <path d="M2 6V2h4M14 6V2h-4M2 10v4h4M14 10v4h-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
       </svg>
     </button>
+    {#if enabled}{@render rsInfo()}{/if}
     <!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
     <div class="graphwrap" class:grabbing={!!pan} onclick={onBgClick}
          onpointerdown={onPanDown} onpointermove={onPanMove} onpointerup={onPanUp} onpointercancel={onPanUp}>
@@ -470,6 +523,7 @@
         <div class="gcenter">{@render board(zoom)}</div>
       </div>
       <div class="gctrls">
+        {#if hasRs}{@render rsSwitch()}{/if}
         <button class="gbtn ic" onclick={() => zoomBtn(1 / 1.25)} aria-label="缩小" title="缩小"><Fa icon={iZoomOut} /></button>
         <button class="gbtn pct" onclick={resetZoom} aria-label="重置为 1:1" title="重置为 1:1">{Math.round(zoom * 100)}%</button>
         <button class="gbtn ic" onclick={() => zoomBtn(1.25)} aria-label="放大" title="放大"><Fa icon={iZoomIn} /></button>
@@ -486,22 +540,34 @@
       </div>
     </div>
   {/if}
+{:else if hasRs}
+  <div class="graphbox empty">
+    {@render rsSwitch()}
+    {#if enabled}{@render rsInfo()}{:else}{zh ? '未观测到 Tier-1 路径' : 'No Tier-1 paths observed'}{/if}
+  </div>
 {/if}
 
 <style>
-  .rs-tabs { display:flex; flex-wrap:wrap; gap:6px; margin:0 0 8px; }
-  .rs-tabs button { cursor:pointer; border:1px solid var(--line); border-radius:6px; padding:5px 8px; background:var(--panel); color:var(--muted); font:600 11px var(--mono); }
-  .rs-tabs button[aria-pressed=true], .rs-tabs button:hover { color:var(--accent); border-color:currentColor; }
-  .rs-note { margin:0 0 8px; font-size:12px; color:var(--muted); }
-  .rs-line, .rs-node rect { stroke:var(--accent); stroke-dasharray:4 3; stroke-width:1.5; }
-  .rs-node rect { fill:var(--panel); }
-  .rs-node text { fill:var(--accent); font:600 11px var(--mono); text-anchor:middle; }
+  .rs-toggle { display:inline-flex; gap:5px; align-items:center; height:28px; padding:0 8px; cursor:pointer; color:var(--muted); font:600 11px var(--mono); background:var(--bg); border:1px solid var(--line); border-radius:6px; }
+  .graphbox > .rs-toggle { position:absolute; top:8px; right:42px; z-index:3; }
+  .rs-toggle:hover, .rs-toggle[aria-pressed=true] { color:var(--accent); border-color:currentColor; }
+  .rs-toggle[aria-pressed=true] { background:color-mix(in srgb,var(--accent) 12%,var(--bg)); }
+  .graphbox.empty, .rs-note { color:var(--muted); font:12px/1.5 var(--sans); }
+  .graphbox.empty { padding:12px 112px 12px 10px; }
+  .empty > .rs-toggle { right:8px; }
+  .graphbox:not(.empty) > .rs-note { padding:10px 120px 6px 10px; min-height:42px; }
+  .rs-line, .rs-node rect { stroke:color-mix(in srgb, #9665ef 80%, var(--fg)); stroke-dasharray:4 3; stroke-width:1.5; }
+  .rs-node { cursor:pointer; }
+  .rs-node rect { fill:color-mix(in srgb, #9665ef 12%, var(--panel)); }
+  .rs-node text { fill:color-mix(in srgb, #9665ef 55%, var(--fg)); font:600 11px var(--mono); text-anchor:middle; }
+  .rs-node .rs-name { fill:var(--fg); font:10px var(--sans); }
+  .rs-node:hover rect, .rs-node[aria-pressed=true] rect { stroke-width:2.5; }
+  .graphbox:has(> .rs-toggle):not(:has(.rs-note)) .graphwrap { padding-top:34px; }
 
   /* 内嵌图容器: 相对定位, 右上角浮一个全屏按钮 */
   .graphbox { position: relative; }
   .gfsbtn { position: absolute; top: 8px; right: 8px; z-index: 3; display: inline-flex; align-items: center; justify-content: center;
     width: 28px; height: 28px; padding: 0; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--muted); cursor: pointer; }
-  .feed .gfsbtn { top: 3px; right: 3px; width: 23px; height: 23px; }
   .gfsbtn:hover { color: var(--accent); border-color: var(--accent); }
   .graphwrap { overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--alt); padding: 6px; cursor: grab; }
   .graphwrap.grabbing { cursor: grabbing; user-select: none; }

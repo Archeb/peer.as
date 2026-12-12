@@ -561,23 +561,18 @@ export async function showInsight(pid, prefix) {
   }
   // IRR route 对象明细(精确前缀): 异步加载, 不阻塞详情主体。
   if (S.meta?.has_irr && rng) loadInsightIrr(pid, rng, v6)
-  const rsFiles = (S.meta?.files?.rs_paths_pid || []).filter(e => pid >= e.lo && pid <= e.hi).map(e => e.f)
-  if (rsFiles.length) loadRouteServers(pid, rsFiles)
 }
 
-// Separate from pmap: RS observations already contribute to the main path weights.
-async function loadRouteServers(pid, files) {
-  try {
-    const rows = await q(`SELECT ix, rs_asn, collector, path_raw, observations FROM ${rpList(files)}
-      WHERE pid=${pid} ORDER BY ix, rs_asn, collector, path_raw`)
-    const groups = new Map()
-    for (const r of rows) {
-      const key = JSON.stringify([r.ix, r.rs_asn, r.collector])
-      if (!groups.has(key)) groups.set(key, { key, ix: r.ix, asn: r.rs_asn, collector: r.collector, paths: [] })
-      groups.get(key).paths.push({ asns: r.path_raw.split(' ').map(Number), peers: r.observations })
-    }
-    if (groups.size && S.insight?.pid === pid) S.insight.rs = [...groups.values()]
-  } catch (e) { console.warn('RS paths unavailable', e) }
+// Called only when the global graph overlay is enabled.
+export async function loadRouteServers(pid) {
+  const files = (S.meta?.files?.rs_paths_pid || []).filter(e => pid >= e.lo && pid <= e.hi).map(e => e.f)
+  if (!files.length) return []
+  const rows = await q(`SELECT ix, rs_asn, collector, path_raw, observations FROM ${rpList(files)}
+    WHERE pid=${pid} ORDER BY ix, rs_asn, collector, path_raw`)
+  return rows.map(r => ({
+    asns: r.path_raw.split(' ').map(Number), peers: r.observations,
+    feed: { ix: r.ix, asn: r.rs_asn, collector: r.collector },
+  }))
 }
 
 // 该前缀(精确)在 IRR 里登记的全部 route 对象 -> [{origin, sources:[库名]}], 写回 S.insight.irrObjs。
