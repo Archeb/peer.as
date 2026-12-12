@@ -123,27 +123,56 @@ def human_bytes(n: float) -> str:
     return f"{n:.1f}PB"
 
 
-def download_file(url: str, dest, *, reuse: bool = False, timeout: int = 600) -> bool:
-    """下载 url -> dest, 支持 **http(s) 与 ftp**(RADB 等只走 FTP; requests 不认 ftp:// -> 用 urllib 被动模式)。
-    reuse=True 且本地已存在非空文件则跳过。http 连接超时 15s(避免死链长时间阻塞)。失败返回 False(不抛)。"""
-    from pathlib import Path
-    dest = Path(dest)
-    if reuse and dest.exists() and dest.stat().st_size > 1000:
-        return True
+def valid_dump(path: Path, *, gzip_file: bool) -> bool:
+    """Read through EOF to verify all gzip members, including their CRC and length."""
+    import gzip
+    import zlib
+
     try:
-        if url.lower().startswith("ftp://"):
-            import shutil
-            import urllib.request
-            with urllib.request.urlopen(url, timeout=timeout) as r, open(dest, "wb") as f:
-                shutil.copyfileobj(r, f, length=1 << 20)
-        else:
-            import requests
-            with requests.get(url, timeout=(15, timeout), stream=True) as resp:
-                resp.raise_for_status()
-                with open(dest, "wb") as f:
+        if not gzip_file:
+            return path.stat().st_size > 0
+        with gzip.open(path, "rb") as stream:
+            if not stream.read(1):
+                return False
+            while stream.read(1 << 20):
+                pass
+        return True
+    except (OSError, EOFError, zlib.error):
+        return False
+
+
+def download_file(url: str, dest, *, reuse: bool = False, timeout: int = 600) -> bool:
+    """Stream an IRR/AS-SET file to a sibling temporary file, then atomically publish it."""
+    import shutil
+    import tempfile
+    import urllib.request
+
+    dest = Path(dest)
+    gzip_file = dest.suffix == ".gz"
+    if reuse and dest.exists():
+        if valid_dump(dest, gzip_file=gzip_file):
+            return True
+        log(f"  ! 缓存校验失败，重新下载 {dest.name}", err=True)
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=dest.parent, prefix=dest.name + ".", delete=False) as f:
+            tmp = Path(f.name)
+            if url.lower().startswith("ftp://"):
+                with urllib.request.urlopen(url, timeout=timeout) as r:
+                    shutil.copyfileobj(r, f, length=1 << 20)
+            else:
+                import requests
+                with requests.get(url, timeout=(15, timeout), stream=True) as resp:
+                    resp.raise_for_status()
                     for chunk in resp.iter_content(chunk_size=1 << 20):
                         f.write(chunk)
+        if not valid_dump(tmp, gzip_file=gzip_file):
+            raise ValueError("empty or incomplete download")
+        tmp.replace(dest)
         return True
-    except Exception as e:  # noqa
+    except Exception as e:
         log(f"  ! 下载失败({url}): {e}", err=True)
         return False
+    finally:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)

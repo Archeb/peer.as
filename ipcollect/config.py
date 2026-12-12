@@ -73,6 +73,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "peeringdb_enabled": True,
     "peeringdb_base_url": "https://publicdata.caida.org/datasets/peeringdb",
     "peeringdb_dump_url": "",
+    # RADB route 已走 NRTM；AS-SET 仍需慢速 FTP 全量，默认每周更新一次。
+    "radb_asset_cache_hours": 168,
     # 站点根 URL(SEO canonical/sitemap 用)
     "site_base": "https://peer.as",
 

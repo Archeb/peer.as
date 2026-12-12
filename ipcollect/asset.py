@@ -103,13 +103,7 @@ def _parse_stream(fileobj, default_source: str):
         yield r
 
 
-def _download(url: str, dest: Path, reuse: bool = True) -> bool:
-    if not (reuse and dest.exists() and dest.stat().st_size > 1000):
-        util.log(f"  下载 as-set 源: {url}")
-    return util.download_file(url, dest, reuse=reuse)   # 支持 http(s) 与 ftp(RADB)
-
-
-def _collect_peeras(cfg) -> tuple[dict, list[str]]:
+def _collect_peeras(cfg, force: bool = False) -> tuple[dict, list[str]]:
     """返回 ({(name,source): {descr, members:[原始名]}}, sources_ok)。合并 dump 复用 irr.py 缓存目录。"""
     from . import irr  # 复用其缓存目录(合并 dump 已下载)
     sets: dict[tuple[str, str], dict] = {}
@@ -121,16 +115,25 @@ def _collect_peeras(cfg) -> tuple[dict, list[str]]:
         fn = url.rstrip("/").split("/")[-1]
         # 合并 dump 与 irr 复用; as-set split 文件下到 asset 目录
         gz = (irr.IRR_DIR / fn) if (irr.IRR_DIR / fn).exists() else (ASSET_DIR / fn)
-        if not _download(url, gz):
-            continue
+        # Route dumps may have just been refreshed by irr-import. Standalone
+        # AS-SET files and the RADB bootstrap must not be reused indefinitely.
+        ttl = cfg.get("radb_asset_cache_hours", 168) if name.upper() == "RADB" else 24
+        reuse = not force and gz.exists() and time.time() - gz.stat().st_mtime < ttl * 3600
+        if not util.download_file(url, gz, reuse=reuse):
+            if not util.valid_dump(gz, gzip_file=True):
+                continue
+            util.log(f"  ! {name}: 使用上次完整的 as-set 缓存", err=True)
         n0 = len(sets)
         try:
             with gzip.open(gz, "rb") as fh:
-                for nm, src, descr, members in _parse_stream(fh, name.upper()):
-                    sets[(nm, src)] = {"descr": descr, "members": members}
-        except Exception as e:  # noqa
+                batch = {(nm, src): {"descr": descr, "members": members}
+                         for nm, src, descr, members in _parse_stream(fh, name.upper())}
+            if not batch:
+                raise ValueError("empty as-set source")
+        except Exception as e:
             util.log(f"  ! as-set 解析失败({gz.name}): {e}", err=True)
             continue
+        sets.update(batch)
         sources_ok.append(name)
         util.log(f"    {name}: as-set 累计 {util.human(len(sets))} (+{len(sets) - n0})")
     return sets, sources_ok
@@ -156,7 +159,17 @@ def refresh(cfg: dict, force: bool = False) -> dict | None:
     if profile.site(cfg) == "dn42":
         sets, sources_ok = _collect_dn42(cfg)
     else:
-        sets, sources_ok = _collect_peeras(cfg)
+        sets, sources_ok = _collect_peeras(cfg, force=force)
+        # A failed RADB repair must not remove previously published AS-SET pages.
+        configured = cfg.get("asset_sources") or DEFAULT_SOURCES
+        wants_radb = any((s["name"] if isinstance(s, dict) else s[0]).upper() == "RADB"
+                         for s in configured)
+        if wants_radb and "RADB" not in {s.upper() for s in sources_ok} and all(
+                p.exists() for p in (SET_CSV, MEMBER_CSV, MEMBEROF_CSV, META_JSON)):
+            previous = json.loads(META_JSON.read_text(encoding="utf-8"))
+            if "RADB" in {s.upper() for s in previous.get("sources", [])}:
+                util.log("  ! RADB 无法恢复，保留上一版完整 AS-SET 数据", err=True)
+                return previous
     if not sets:
         util.log("  ! as-set 无对象, 跳过", err=True)
         return None
