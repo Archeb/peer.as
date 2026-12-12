@@ -11,6 +11,15 @@
   // ── 全屏模态 ──
   // 内嵌图常被抽屉宽度压扁; 点「全屏」按钮 → 整页深色遮罩, 图居中, 可拖拽/缩放看全貌。
   let full = $state(false)
+  $effect(() => {
+    if (!full) return
+    // Consume Escape before the global detail drawer handler.
+    function onEscape(e) {
+      if (e.key === 'Escape') { e.stopPropagation(); closeFull() }
+    }
+    window.addEventListener('keydown', onEscape, true)
+    return () => window.removeEventListener('keydown', onEscape, true)
+  })
   const openFull = () => { zoom = 1; full = true }
   const closeFull = () => { full = false; mptrs.clear(); mpan = null; pinch = null; dragging = false }
   // 抽屉(.floatwin)有 backdrop-filter ⇒ 给 position:fixed 后代造了新的包含块, 模态会被框死在抽屉内、
@@ -273,7 +282,8 @@
     const asns = [...cellD.keys()]
     let maxD = 0; for (const s of cellD.values()) for (const d of s) if (d > maxD) maxD = d
     const rowP = NH + ROWG, colP = NW + COLG
-    const cx = col => COLG + col * colP + NW / 2
+    const pad = rs ? 6 : COLG
+    const cx = col => pad + col * colP + NW / 2
     // ── 布局(两步): ① 树序布局定每个 AS 的理想上下顺序; ② 量化到整行网格并居中。 ──
     // 这张图从 origin 向上游基本是一棵树(每个 AS 沿路径只有一个朝 origin 的下游, 可有多个上游)。
     // 按树做 DFS: 叶子顺次排号, 父节点取子节点序号均值 ⇒ 父子天然对齐、同父的子连续 ⇒ 跨列连线不交叉;
@@ -329,7 +339,7 @@
     }
     let maxRow = 0; for (const a of asns) maxRow = Math.max(maxRow, rowOf[a])
     for (const a of asns) Y[a] = HEAD + ROWG / 2 + rowOf[a] * rowP + NH / 2
-    const W = (maxD + (rs ? 2 : 1)) * colP + COLG, H = HEAD + ROWG + (maxRow + 1) * rowP
+    const W = (maxD + (rs ? 1 : 0)) * colP + NW + 2 * pad, H = HEAD + ROWG + (maxRow + 1) * rowP
     // ── 框: 每个 (asn, 距离) 各画一个单列框。同一 AS 的各列因共享一行(Y[asn]) 而天然落在同一行。 ──
     const boxes = [], cellY = Y
     for (const asn of asns) {
@@ -401,7 +411,7 @@
         {/each}
         <g class="rs-node">
           <title>{rs.collector} · {rs.ix} RS · AS{rs.asn}</title>
-          <text x={g.feed.x} y="12">{rs.collector}</text>
+          <text x={g.feed.x - 20} y="12">{rs.collector}</text>
           <rect x={g.feed.x - NW / 2} y={g.feed.y - NH / 2} width={NW} height={NH} rx="6" />
           <text x={g.feed.x} y={g.feed.y - 3}>RS · AS{rs.asn}</text>
           <text x={g.feed.x} y={g.feed.y + 10}>{rs.ix.slice(0, 16)}</text>
@@ -437,7 +447,7 @@
       <p class="rs-note">{S.lang === 'zh' ? '虚线表示采集点直连的路由服务器会话，RS 不计入 AS_PATH 跳数。' : 'The dashed RS link marks the collector’s direct route server session. It adds no AS_PATH hop.'}</p>
     {/if}
   {/if}
-  <div class="graphbox">
+  <div class="graphbox" class:feed={!!rs}>
     <button class="gfsbtn" onclick={openFull} aria-label="全屏查看" title="全屏查看">
       <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
         <path d="M2 6V2h4M14 6V2h-4M2 10v4h4M14 10v4h-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
@@ -478,8 +488,6 @@
   {/if}
 {/if}
 
-<svelte:window onkeydown={(e) => { if (full && e.key === 'Escape') closeFull() }} />
-
 <style>
   .rs-tabs { display:flex; flex-wrap:wrap; gap:6px; margin:0 0 8px; }
   .rs-tabs button { cursor:pointer; border:1px solid var(--line); border-radius:6px; padding:5px 8px; background:var(--panel); color:var(--muted); font:600 11px var(--mono); }
@@ -493,6 +501,7 @@
   .graphbox { position: relative; }
   .gfsbtn { position: absolute; top: 8px; right: 8px; z-index: 3; display: inline-flex; align-items: center; justify-content: center;
     width: 28px; height: 28px; padding: 0; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--muted); cursor: pointer; }
+  .feed .gfsbtn { top: 3px; right: 3px; width: 23px; height: 23px; }
   .gfsbtn:hover { color: var(--accent); border-color: var(--accent); }
   .graphwrap { overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--alt); padding: 6px; cursor: grab; }
   .graphwrap.grabbing { cursor: grabbing; user-select: none; }
