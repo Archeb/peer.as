@@ -431,7 +431,6 @@
     {#if failed}{zh ? 'IX RS 数据加载失败' : 'IX RS data unavailable'}
     {:else if !feeds}{zh ? '正在加载 IX RS…' : 'Loading IX RS…'}
     {:else if !feeds.length}{zh ? '此快照未观测到该前缀的直连 IX RS 路径' : 'No direct IX RS paths observed for this prefix in this snapshot'}
-    {:else}{zh ? '虚线连接直连 RS 会话，RS 不计入跳数。' : 'Dashed RS links show direct sessions and add no AS hops.'}
     {/if}
   </div>
 {/snippet}
@@ -505,7 +504,7 @@
         <path d="M2 6V2h4M14 6V2h-4M2 10v4h4M14 10v4h-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
       </svg>
     </button>
-    {#if enabled}{@render rsInfo()}{/if}
+    {#if enabled && !feeds?.length}{@render rsInfo()}{/if}
     <!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
     <div class="graphwrap" class:grabbing={!!pan} onclick={onBgClick}
          onpointerdown={onPanDown} onpointermove={onPanMove} onpointerup={onPanUp} onpointercancel={onPanUp}>
