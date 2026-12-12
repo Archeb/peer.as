@@ -451,6 +451,25 @@ def _build_asn_neigh(con, pq: Path) -> bool:
 # ----------------------------------------------------------------------------
 # 主导出
 # ----------------------------------------------------------------------------
+def _export_rs(con, pq: Path) -> None:
+    # Independent of PATH_CAP: retain RS paths even when outside the top 128.
+    if not con.execute("SELECT 1 FROM information_schema.tables WHERE table_name='rs_obs'").fetchone():
+        return
+    if not con.execute("SELECT 1 FROM rs_obs LIMIT 1").fetchone():
+        return
+    threads = con.execute("SELECT current_setting('threads')").fetchone()[0]
+    con.execute("PRAGMA threads=1")
+    try:
+        con.execute(f"""
+            COPY (SELECT pid, path_raw, collector, rs_asn, ix, count(*) AS observations
+                  FROM rs_obs JOIN prefix USING(prefix)
+                  GROUP BY ALL ORDER BY pid, ix, rs_asn, collector, path_raw)
+            TO '{pq}/rs_paths' (FORMAT parquet, FILE_SIZE_BYTES '1MB', ROW_GROUP_SIZE 16384)
+        """)
+    finally:
+        con.execute(f"PRAGMA threads={threads}")
+
+
 def export(cfg: dict, con, out_dir: str = "dist") -> dict:
     """从 DuckDB 工作库(con)导出 Parquet 数据集(v4 + v6)。"""
     out = Path(out_dir)
@@ -735,6 +754,11 @@ def export(cfg: dict, con, out_dir: str = "dist") -> dict:
         return out_
 
     files: dict = {}
+    if profile.features(cfg)["peeringdb"] and cfg.get("peeringdb_enabled") is not False:
+        _export_rs(con, pq)
+        if rs_files := _rel("rs_paths"):
+            files["rs_paths"] = rs_files
+            files["rs_paths_pid"] = _pid_index(rs_files)
     for f in families:
         r = fam_results[f]; suf = r["suffix"]; gd = r["geodir"]
         files[f"prefixes{suf}"] = _rel(f"prefixes{suf}")

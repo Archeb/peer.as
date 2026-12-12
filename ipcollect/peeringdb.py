@@ -374,3 +374,32 @@ def export(con, cfg: dict, pq: Path) -> dict:
     }
     util.log(f"  PeeringDB: ASN {util.human(len(nets))}, IX {util.human(len(ixes))}, netixlan {util.human(len(netix))}")
     return {"enabled": True, "as_of": as_of, "dump": dump.name, "counts": counts}
+
+
+def route_servers(cfg: dict) -> dict[tuple[int, str], str]:
+    """Only identify a direct session by exact RS ASN + IX LAN address."""
+    from ipaddress import ip_address
+    dump = ensure_dump(cfg)
+    if not dump:
+        return {}
+    raw = _load(dump)
+    def active(key):
+        return (r for r in _data(raw, key) if r.get("status") == "ok")
+    networks = {r["asn"] for r in active("net")
+                if r.get("info_type") == "Route Server" or "Route Server" in (r.get("info_types") or [])}
+    ix = {r["id"]: _clean(r["name"], 100) for r in active("ix")}
+    lans = {r["id"]: ix.get(r["ix_id"]) for r in active("ixlan")}
+    result = {}
+    for r in active("netixlan"):
+        name = lans.get(r.get("ixlan_id"))
+        if not name or r.get("asn") not in networks or not r.get("operational"):
+            continue
+        for addr in (r.get("ipaddr4"), r.get("ipaddr6")):
+            if addr:
+                try:
+                    key = (r["asn"], str(ip_address(addr)))
+                except ValueError:
+                    continue
+                if result.setdefault(key, name) != name:
+                    result[key] = None  # ambiguous IX
+    return {k: v for k, v in result.items() if v}

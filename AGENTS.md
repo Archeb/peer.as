@@ -15,6 +15,7 @@
 
 - **中间库 = DuckDB**（`ipcollect.duckdb`，跑完即弃，已 gitignore；SQLite 已退役）。
 - **地理以 geo 库为准**（不靠前缀首 IP）：三轨合并为非重叠区间——`ipdb`（私有，CN 城市级）+ `GeoLite2-City`（非 CN 全球城市级）+ `rir`（国家级兜底）。
+- IX RS 视角：MRT 直连 peer ASN + IP 与 PeeringDB Route Server 的 IXLAN 地址精确匹配，独立写入 `rs_obs`，导出 `rs_paths` + pid 索引。只标会话来源，不改 AS_PATH 或权重，私有源及关闭 PeeringDB 的站点跳过。
 - 设计契约/踩坑见 **`docs/DUCKDB_V6_REFACTOR.md`**、`docs/GLOBAL_DESIGN.md`、`docs/RPKI_IRR_RESEARCH.md`、`docs/RDAP_WHOIS_RESEARCH.md`。
 
 ## 运行入口

@@ -410,7 +410,7 @@ def _snap_ts(url: str) -> Optional[int]:
 
 
 def _parse_to_csv(mrt_file: str, collector: str, family: Optional[int],
-                  limit: Optional[int]) -> tuple[str, int, int]:
+                  limit: Optional[int], servers=None) -> tuple[str, int, int]:
     """解析单个 collector 的 RIB 本地文件, 把去重后的 (prefix,path) 行写到临时 CSV。
     返回 (csv_path, 前缀数, obs 行数)。**不碰 DuckDB**(store 仅在函数内 import duckdb),
     故可在子进程里与其它采集点并行跑(纯 Python CPU bound, 用进程绕开 GIL)。
@@ -428,6 +428,8 @@ def _parse_to_csv(mrt_file: str, collector: str, family: Optional[int],
         return (family is None) or (fam == family)
 
     w = store.ObsWriter(collector)
+    if collector == PRIVATE_COLLECTOR:
+        servers = None
     n_prefix = n_rows = 0
     for rec in iter_prefixes(mrt_file, keep_pred=keep_pred,
                              limit=limit, on_progress=progress):
@@ -445,6 +447,9 @@ def _parse_to_csv(mrt_file: str, collector: str, family: Optional[int],
             if not clean:
                 continue
             raw_key = " ".join(map(str, asns))
+            # Keep the original path intact. A direct RS feed is a separate observation.
+            if servers and (ix := servers.get((p["peer_asn"], p["peer_ip"]))):
+                w.rs.writerow((rec["prefix"], raw_key, collector, p["peer_asn"], ix))
             d = dedup.get(raw_key)
             if d is None:
                 dedup[raw_key] = [" ".join(map(str, clean)), len(asns), asns[-1], 1]
@@ -463,10 +468,10 @@ def _parse_to_csv(mrt_file: str, collector: str, family: Optional[int],
 
 
 def _download_and_parse(collector: str, url: str, dest: str,
-                        family: Optional[int], limit: Optional[int]) -> tuple[str, str, int, int]:
+                        family: Optional[int], limit: Optional[int], servers=None) -> tuple[str, str, int, int]:
     """子进程任务: 下载 + 解析 -> CSV。返回 (collector, csv_path, 前缀数, obs 行数)。不碰 DuckDB。"""
     mf = download(url, dest=dest, collector=collector)
-    csv_path, n_prefix, n_rows = _parse_to_csv(mf, collector, family, limit)
+    csv_path, n_prefix, n_rows = _parse_to_csv(mf, collector, family, limit, servers)
     return collector, csv_path, n_prefix, n_rows
 
 
@@ -536,6 +541,7 @@ def ingest(
             raise RuntimeError("obs 为空: --only 增量刷新需先跑一次全量 ingest 打底")
         ph = ",".join("?" for _ in only_set)
         con.execute(f"DELETE FROM obs WHERE collector IN ({ph})", only_set)
+        con.execute(f"DELETE FROM rs_obs WHERE collector IN ({ph})", only_set)
         util.log(f"  --only {only_set}: 删除这些采集点旧 obs, 其余保留, 仅重灌这些点")
 
     # 1) 解析任务清单: (collector, url, dest)。url=None 表示直接用本地文件(dest 即文件路径, 不下载)。
@@ -564,6 +570,12 @@ def ingest(
 
     # 2) 解析(下载+解析+写 CSV)。多任务时按采集点并行(进程绕开 GIL); 子进程不碰 DuckDB, fork 安全。
     #    CSV 由父进程**串行**灌库(单 DuckDB 连接)。
+    from . import peeringdb
+    try:
+        servers = peeringdb.route_servers(cfg)
+    except Exception as e:
+        util.log(f"  PeeringDB RS 识别不可用: {e}", err=True)
+        servers = {}
     total_prefix = total_rows = 0
 
     def _load(collector: str, u: Optional[str], csv_path: str, n_prefix: int, n_rows: int) -> None:
@@ -581,7 +593,7 @@ def ingest(
     if len(tasks) <= 1:
         for c, u, dest in tasks:
             mf = download(u, dest=dest, collector=c) if u is not None else dest
-            csv_path, p, r = _parse_to_csv(mf, c, family, limit)
+            csv_path, p, r = _parse_to_csv(mf, c, family, limit, servers)
             _load(c, u, csv_path, p, r)
     else:
         import multiprocessing
@@ -592,7 +604,7 @@ def ingest(
         #   monkeypatch; fork 直接复制内存(子进程纯 Python 解析, 不碰 DuckDB 连接), 简单且日志时间戳连续。
         with ProcessPoolExecutor(max_workers=nw,
                                  mp_context=multiprocessing.get_context("fork")) as ex:
-            futs = {ex.submit(_download_and_parse, c, u, dest, family, limit): u
+            futs = {ex.submit(_download_and_parse, c, u, dest, family, limit, servers): u
                     for c, u, dest in tasks}
             for fut in as_completed(futs):
                 u = futs[fut]

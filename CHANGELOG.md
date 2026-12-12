@@ -6,6 +6,11 @@ PEER.AS 的功能更新记录。仅记录**面向用户的功能性变更**（�
 Feature-level changelog for PEER.AS. Only **user-facing functional changes** are listed
 (new features, visible behavior changes); pure maintenance/refactors/data refreshes are omitted. Newest first.
 
+## 2026-12-12
+
+- **新增：IX 路由服务器视角。** 前缀路由图可切换到采集点直连的 IX RS，查看完整观测路径。虚线标示 RS 会话，不增加 AS_PATH 跳数。
+  **New: IX route server views.** Switch the prefix graph to a collector’s direct IX route server feed to see the full observed paths. The dashed RS link adds no AS_PATH hop.
+
 ## 2026-07-21
 
 - **修正：AS_PATH 搜索改按匹配观测占比判断主导路径。** 搜索结果不再用一条最短完整路径冒充“全球最优路径”，而是汇总所有匹配路径的 peer 观测数，显示“匹配 / 全部”及百分比并据此排序；只有超过半数观测匹配才标星。原星标路径改称“代表观测路径”，不再声称是实际流量路径。

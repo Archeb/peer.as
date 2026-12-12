@@ -39,6 +39,9 @@ CREATE TABLE IF NOT EXISTS obs (
     collector  VARCHAR,
     n_peers    UINTEGER
 );
+CREATE TABLE IF NOT EXISTS rs_obs (
+    prefix VARCHAR, path_raw VARCHAR, collector VARCHAR, rs_asn BIGINT, ix VARCHAR
+);
 CREATE TABLE IF NOT EXISTS meta (key VARCHAR PRIMARY KEY, value VARCHAR);
 """
 
@@ -70,7 +73,7 @@ def init_schema(con) -> None:
 
 def reset(con) -> None:
     """清空 ingest 产物(obs/pathobs/prefix), 供 --reset 重建。meta 保留。"""
-    for t in ("obs", "pathobs", "prefix"):
+    for t in ("obs", "pathobs", "prefix", "rs_obs"):
         con.execute(f"DROP TABLE IF EXISTS {t};")
     con.execute(OBS_DDL)
 
@@ -102,6 +105,8 @@ class ObsWriter:
         self.path = os.path.join(tmp, f"obs_{tag}_{os.getpid()}.csv")
         self._f = open(self.path, "w", newline="", encoding="utf-8")
         self._w = csv.writer(self._f)
+        self._rs_file = open(self.path + ".rs", "w", newline="", encoding="utf-8")
+        self.rs = csv.writer(self._rs_file)
         self.n = 0
 
     def write(self, prefix, ip_start, ip_end, family, plen,
@@ -112,6 +117,7 @@ class ObsWriter:
 
     def close(self) -> None:
         if self._f:
+            self._rs_file.close()
             self._f.close()
             self._f = None
 
@@ -134,6 +140,13 @@ def load_csv(con, csv_path: str) -> int:
                path_raw, path_clean, path_len, origin_asn, collector, n_peers
         FROM read_csv('{csv_path}', header=false, auto_detect=false, columns={coldef});
     """)
+    rs_path = csv_path + ".rs"
+    if os.path.getsize(rs_path):
+        con.execute("""
+            INSERT INTO rs_obs SELECT * FROM read_csv(?, header=false, auto_detect=false,
+              columns={'prefix':'VARCHAR','path_raw':'VARCHAR','collector':'VARCHAR','rs_asn':'BIGINT','ix':'VARCHAR'})
+        """, [rs_path])
+    os.remove(rs_path)
     return con.execute("SELECT count(*) FROM obs").fetchone()[0] - before
 
 

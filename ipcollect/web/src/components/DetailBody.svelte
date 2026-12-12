@@ -94,7 +94,9 @@
     <div class="nopath">{t('no_visible_path')}</div>
   {:else}
   <h3 class="dsec" data-sec="graph">{t('graph_title')}</h3>
-  <PathGraph rec={{ paths: ins.paths, origin_asn: ins.origin_asn, origins: ins.origins?.map(o => o.asn), prefix: ins.prefix }} />
+  {#key ins.prefix}
+  <PathGraph rec={{ paths: ins.paths, rs: ins.rs, origin_asn: ins.origin_asn, origins: ins.origins?.map(o => o.asn), prefix: ins.prefix }} />
+  {/key}
 
   <div class="rel" data-sec="rel">
     <div class="relbox">

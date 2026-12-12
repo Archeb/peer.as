@@ -1,4 +1,5 @@
 <script>
+  import { S } from '../lib/store.svelte.js'
   import { tick } from 'svelte'
   import Fa from 'svelte-fa'
   import { iClose, iZoomIn, iZoomOut, iCopy, iDownload, iCheck } from '../lib/icons.js'
@@ -212,11 +213,13 @@
     return { d: `M${x1.toFixed(1)},${y1.toFixed(1)} C${mx},${y1.toFixed(1)} ${mx},${y2.toFixed(1)} ${x2.toFixed(1)},${y2.toFixed(1)}`, cls, sw }
   }
   const ek2 = (au, du, av, dv) => au + ':' + du + '>' + av + ':' + dv   // 边键: 上游asn:距离 > 下游asn:距离
-  function compute(rec) {
-    // 路由图**只画经过 Tier-1 的路径**: 有些 path 经 IXP 收来、不过 Tier-1, 否则其末端(非 Tier-1)
-    // 会被并排画在 Tier-1 列, 误导。我们只关心 上游→Tier-1, 故把无 Tier-1 的路径整条剔除。
-    // (注: 全部去重路径表仍展示所有路径, 只有这张图过滤。)
-    const raw = (rec?.paths || []).filter(p => p.asns && p.asns.length && p.asns.some(a => TIER1.has(a)))
+  let source = $state('')
+  let tierPaths = $derived((rec.paths || []).filter(p => p.asns?.some(a => TIER1.has(a))))
+  let rs = $derived(rec.rs?.find(r => r.key === source) || (!tierPaths.length && rec.rs?.[0]))
+  function compute(rec, rs) {
+    // A direct RS feed has its own view, including paths with no Tier-1.
+    const raw = rs ? rs.paths : tierPaths
+    const visiblePath = p => rs ? rawOf(p) : truncToTier1(rawOf(p))
     if (!raw.length) return null
     // origin 高亮集: MOAS 时多个 origin 都高亮(rec.origins); 否则退化为单 origin / 路径末端。
     const originSet = new Set((rec.origins && rec.origins.length) ? rec.origins
@@ -229,12 +232,17 @@
     const edgeMeta = new Map()       // 边键 -> {au,du,av,dv,span}
     const nodeEdges = {}             // asn -> Set(边键): 经过该 AS 的所有路径的全部边(hover 用)
     const nodeCells = {}             // asn -> Set("asn:距离"): 经过该 AS 的所有路径上的全部格子(hover 虚化, 按格子而非按 ASN)
+    const starts = new Map()
     for (const p of raw) {
-      const a = truncToTier1(rawOf(p)), n = a.length, w = p.peers || 1
+      const a = visiblePath(p), n = a.length, w = p.peers || 1
       // 折叠 prepend: 从 origin(末)往上游(头)走, 距离 d 照常计入被吃的列; 同 AS 连续只建一个节点(最小 d)。
       const seq = []                                                 // origin → 上游: [{asn,d}]
       for (let i = n - 1, d = 0; i >= 0; i--, d++) { if (seq.length && seq[seq.length - 1].asn === a[i]) continue; seq.push({ asn: a[i], d }) }
       for (const s of seq) { if (!cellD.has(s.asn)) cellD.set(s.asn, new Set()); cellD.get(s.asn).add(s.d) }
+      if (rs) {
+        const first = seq.at(-1)
+        starts.set(first.asn + ':' + first.d, { ...first, repeats: n - first.d })
+      }
       const ek = []
       for (let j = 0; j < seq.length - 1; j++) {
         const lo = seq[j], hi = seq[j + 1]                           // lo 靠 origin(小 d), hi 靠上游(大 d)
@@ -257,7 +265,7 @@
     }
     const mainEdges = new Set()
     if (bp) {
-      const a = truncToTier1(rawOf(bp.p)), n = a.length, seq = []
+      const a = visiblePath(bp.p), n = a.length, seq = []
       for (let i = n - 1, d = 0; i >= 0; i--, d++) { if (seq.length && seq[seq.length - 1].asn === a[i]) continue; seq.push({ asn: a[i], d }) }
       for (let j = 0; j < seq.length - 1; j++) mainEdges.add(ek2(seq[j + 1].asn, seq[j + 1].d, seq[j].asn, seq[j].d))
     }
@@ -321,7 +329,7 @@
     }
     let maxRow = 0; for (const a of asns) maxRow = Math.max(maxRow, rowOf[a])
     for (const a of asns) Y[a] = HEAD + ROWG / 2 + rowOf[a] * rowP + NH / 2
-    const W = (maxD + 1) * colP + COLG, H = HEAD + ROWG + (maxRow + 1) * rowP
+    const W = (maxD + (rs ? 2 : 1)) * colP + COLG, H = HEAD + ROWG + (maxRow + 1) * rowP
     // ── 框: 每个 (asn, 距离) 各画一个单列框。同一 AS 的各列因共享一行(Y[asn]) 而天然落在同一行。 ──
     const boxes = [], cellY = Y
     for (const asn of asns) {
@@ -343,9 +351,15 @@
     // 顶部距离轴: 每列一条淡竖线 + 跳数标签
     const axis = []
     for (let d = 0; d <= maxD; d++) axis.push({ x: cx(d), label: distLabel(d) })
-    return { W, H, edges, boxes, axis, nodeEdges, nodeCells }
+    const feed = { x: cx(maxD + 1), y: (HEAD + H) / 2, lines: [] }
+    for (const first of starts.values()) {
+      const x = cx(first.d) + NW / 2
+      const line = bezier(feed.x - NW / 2, feed.y, x, Y[first.asn], 'rs-line', 1.6)
+      feed.lines.push({ d: line.d, x, y: Y[first.asn], repeats: first.repeats })
+    }
+    return { W, H, edges, boxes, axis, nodeEdges, nodeCells, feed }
   }
-  let g = $derived(compute(rec))
+  let g = $derived(compute(rec, rs))
   // hover/focus 某节点 → 高亮"到这个 node 的所有可达线路", 并在每条边中点显示其 peer 权重。
   // 选中(点击)优先于 hover: 一旦选中, hover 不再改变高亮, 直到点空白处退出。
   let hovered = $state(null)
@@ -380,6 +394,19 @@
         <line class="gaxis" x1={ax.x} y1="18" x2={ax.x} y2={g.H} />
         <text class="gaxlbl" x={ax.x} y="12">{ax.label}</text>
       {/each}
+      {#if rs}
+        {#each g.feed.lines as line}
+          <path d={line.d} class="rs-line" fill="none" />
+          {#if line.repeats > 1}<text class="gprelbl" x={line.x + 16} y={line.y - 6}>×{line.repeats}</text>{/if}
+        {/each}
+        <g class="rs-node">
+          <title>{rs.collector} · {rs.ix} RS · AS{rs.asn}</title>
+          <text x={g.feed.x} y="12">{rs.collector}</text>
+          <rect x={g.feed.x - NW / 2} y={g.feed.y - NH / 2} width={NW} height={NH} rx="6" />
+          <text x={g.feed.x} y={g.feed.y - 3}>RS · AS{rs.asn}</text>
+          <text x={g.feed.x} y={g.feed.y + 10}>{rs.ix.slice(0, 16)}</text>
+        </g>
+      {/if}
       {#if hoverSet}
         <!-- hover 分层重绘: 虚化边/节点(底) → 高亮边(中) → 权重 → 路径节点 → 当前节点(顶), 防遮挡 -->
         {#each g.edges as e}{#if !hoverSet.has(e.key)}{@render edge(e, true, false)}{/if}{/each}
@@ -395,6 +422,21 @@
   {/snippet}
 
   <!-- svelte-ignore a11y_no_static_element_interactions -->
+  {#if rec.rs?.length}
+    <div class="rs-tabs">
+      {#if tierPaths.length}
+        <button aria-pressed={!rs} onclick={() => { source = ''; selected = hovered = null }}>Tier-1</button>
+      {/if}
+      {#each rec.rs as r}
+        <button aria-pressed={rs === r} onclick={() => { source = r.key; selected = hovered = null }}>
+          {r.ix} RS · AS{r.asn} · {r.collector}
+        </button>
+      {/each}
+    </div>
+    {#if rs}
+      <p class="rs-note">{S.lang === 'zh' ? '虚线表示采集点直连的路由服务器会话，RS 不计入 AS_PATH 跳数。' : 'The dashed RS link marks the collector’s direct route server session. It adds no AS_PATH hop.'}</p>
+    {/if}
+  {/if}
   <div class="graphbox">
     <button class="gfsbtn" onclick={openFull} aria-label="全屏查看" title="全屏查看">
       <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
@@ -439,6 +481,14 @@
 <svelte:window onkeydown={(e) => { if (full && e.key === 'Escape') closeFull() }} />
 
 <style>
+  .rs-tabs { display:flex; flex-wrap:wrap; gap:6px; margin:0 0 8px; }
+  .rs-tabs button { cursor:pointer; border:1px solid var(--line); border-radius:6px; padding:5px 8px; background:var(--panel); color:var(--muted); font:600 11px var(--mono); }
+  .rs-tabs button[aria-pressed=true], .rs-tabs button:hover { color:var(--accent); border-color:currentColor; }
+  .rs-note { margin:0 0 8px; font-size:12px; color:var(--muted); }
+  .rs-line, .rs-node rect { stroke:var(--accent); stroke-dasharray:4 3; stroke-width:1.5; }
+  .rs-node rect { fill:var(--panel); }
+  .rs-node text { fill:var(--accent); font:600 11px var(--mono); text-anchor:middle; }
+
   /* 内嵌图容器: 相对定位, 右上角浮一个全屏按钮 */
   .graphbox { position: relative; }
   .gfsbtn { position: absolute; top: 8px; right: 8px; z-index: 3; display: inline-flex; align-items: center; justify-content: center;
