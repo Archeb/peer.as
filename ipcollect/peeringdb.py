@@ -359,7 +359,7 @@ def export(con, cfg: dict, pq: Path) -> dict:
             (out / name).mkdir(parents=True, exist_ok=True)
             con.execute(f"""
                 COPY (SELECT * FROM {name} ORDER BY {order})
-                TO '{out / name}' (FORMAT parquet, FILE_SIZE_BYTES '{size}', OVERWRITE_OR_IGNORE);
+                TO '{out / name}' (FORMAT parquet, COMPRESSION ZSTD, FILE_SIZE_BYTES '{size}', OVERWRITE_OR_IGNORE);
             """)
             con.execute(f"DROP TABLE IF EXISTS {name};")
     finally:

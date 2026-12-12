@@ -226,7 +226,7 @@ def _carve_geo_dirs(con, cfg: dict, pq: Path, family: int, suffix: str, geodir: 
     for cc in ccs:
         con.execute(f"""
             COPY (SELECT * FROM geo_full WHERE cc='{cc}' ORDER BY city NULLS FIRST, n_paths DESC)
-            TO '{pq}/{geodir}/{cc}' (FORMAT parquet, FILE_SIZE_BYTES '{GEO_FILE_SIZE}',
+            TO '{pq}/{geodir}/{cc}' (FORMAT parquet, COMPRESSION ZSTD, FILE_SIZE_BYTES '{GEO_FILE_SIZE}',
                   ROW_GROUP_SIZE 15000, OVERWRITE_OR_IGNORE);
         """)
     return ccs, len(segs)
@@ -255,7 +255,7 @@ def _export_family(con, cfg: dict, pq: Path, family: int, geo_on: bool = True, h
                  rpki, irr, origin_rpki, origin_irr,   -- RPKI/IRR: 代表 origin 状态 + MOAS 每 origin 数组(与 origin_asns 对齐)
                  COALESCE(cc,'ZZ') AS cc, province, city
           FROM pgeo WHERE family={family} ORDER BY ip_start
-        ) TO '{pq}/prefixes{suffix}' (FORMAT parquet, FILE_SIZE_BYTES '{PREFIX_FILE_SIZE}',
+        ) TO '{pq}/prefixes{suffix}' (FORMAT parquet, COMPRESSION ZSTD, FILE_SIZE_BYTES '{PREFIX_FILE_SIZE}',
               ROW_GROUP_SIZE 20000, OVERWRITE_OR_IGNORE);
     """)
     con.execute("SET preserve_insertion_order=false;")
@@ -285,7 +285,7 @@ def _export_family(con, cfg: dict, pq: Path, family: int, geo_on: bool = True, h
           )
           SELECT pid, path_str, path_arr, path_arr_raw, path_len, n_peers, (rn=1) AS is_best
           FROM p WHERE rn <= {PATH_CAP} ORDER BY pid
-        ) TO '{pq}/paths{suffix}' (FORMAT parquet, FILE_SIZE_BYTES '{FILE_SIZE}', OVERWRITE_OR_IGNORE);
+        ) TO '{pq}/paths{suffix}' (FORMAT parquet, COMPRESSION ZSTD, FILE_SIZE_BYTES '{FILE_SIZE}', OVERWRITE_OR_IGNORE);
     """)
 
     # pp{suffix}: paths_blob 每条记录编码为 "@n_peers@ path"。权重与路径放在同一记录，既不会因两个
@@ -328,7 +328,7 @@ def _export_family(con, cfg: dict, pq: Path, family: int, geo_on: bool = True, h
           LEFT JOIN rpki_status rs  ON rs.pid = p.pid  AND rs.origin = po.o_asn
           LEFT JOIN irr_status  irs ON irs.pid = p.pid AND irs.origin = po.o_asn
           WHERE p.family={family} ORDER BY po.o_asn NULLS LAST
-        ) TO '{pq}/pathsearch{suffix}' (FORMAT parquet, FILE_SIZE_BYTES '{PATHSEARCH_FILE_SIZE}',
+        ) TO '{pq}/pathsearch{suffix}' (FORMAT parquet, COMPRESSION ZSTD, FILE_SIZE_BYTES '{PATHSEARCH_FILE_SIZE}',
               ROW_GROUP_SIZE 15000, OVERWRITE_OR_IGNORE);
     """)
     con.execute("SET preserve_insertion_order=false;")
@@ -354,7 +354,7 @@ def _export_family(con, cfg: dict, pq: Path, family: int, geo_on: bool = True, h
           LEFT JOIN rpki_status rs  ON rs.pid = p.pid  AND rs.origin = po.o_asn
           LEFT JOIN irr_status  irs ON irs.pid = p.pid AND irs.origin = po.o_asn
           WHERE p.family={family} ORDER BY po.o_asn NULLS LAST
-        ) TO '{pq}/byorigin{suffix}' (FORMAT parquet, FILE_SIZE_BYTES '{PATHSEARCH_FILE_SIZE}',
+        ) TO '{pq}/byorigin{suffix}' (FORMAT parquet, COMPRESSION ZSTD, FILE_SIZE_BYTES '{PATHSEARCH_FILE_SIZE}',
               ROW_GROUP_SIZE 15000, OVERWRITE_OR_IGNORE);
     """)
     con.execute("SET preserve_insertion_order=false;")
@@ -375,7 +375,7 @@ def _export_family(con, cfg: dict, pq: Path, family: int, geo_on: bool = True, h
               WHERE p.family={family}
               GROUP BY p.pid, p.prefix, p.ip_start, p.ip_end, ir.origin
               ORDER BY p.ip_start
-            ) TO '{pq}/irr{suffix}' (FORMAT parquet, FILE_SIZE_BYTES '{PATHSEARCH_FILE_SIZE}',
+            ) TO '{pq}/irr{suffix}' (FORMAT parquet, COMPRESSION ZSTD, FILE_SIZE_BYTES '{PATHSEARCH_FILE_SIZE}',
                   ROW_GROUP_SIZE 15000, OVERWRITE_OR_IGNORE);
         """)
         con.execute("SET preserve_insertion_order=false;")
@@ -440,7 +440,7 @@ def _build_asn_neigh(con, pq: Path) -> bool:
     con.execute("PRAGMA threads=1;")
     con.execute("SET preserve_insertion_order=true;")   # 按 asn 连续区段写 -> 数值区间索引可裁到 1 文件
     con.execute(f"""COPY (SELECT asn, neighbor, d, u, w, wd, ev_pid, ev_prefix FROM asn_neigh ORDER BY asn)
-        TO '{pq}/asn_neigh' (FORMAT parquet, FILE_SIZE_BYTES '6MB', OVERWRITE_OR_IGNORE);""")
+        TO '{pq}/asn_neigh' (FORMAT parquet, COMPRESSION ZSTD, FILE_SIZE_BYTES '6MB', OVERWRITE_OR_IGNORE);""")
     con.execute("SET preserve_insertion_order=false;")
     con.execute(f"PRAGMA threads={os.environ.get('IPC_DUCKDB_THREADS', '4')};")
     con.execute("DROP TABLE IF EXISTS asn_neigh;")
@@ -464,7 +464,7 @@ def _export_rs(con, pq: Path) -> None:
             COPY (SELECT pid, path_raw, collector, rs_asn, ix, count(*) AS observations
                   FROM rs_obs JOIN prefix USING(prefix)
                   GROUP BY ALL ORDER BY pid, ix, rs_asn, collector, path_raw)
-            TO '{pq}/rs_paths' (FORMAT parquet, FILE_SIZE_BYTES '1MB', ROW_GROUP_SIZE 16384)
+            TO '{pq}/rs_paths' (FORMAT parquet, COMPRESSION ZSTD, FILE_SIZE_BYTES '1MB', ROW_GROUP_SIZE 16384)
         """)
     finally:
         con.execute(f"PRAGMA threads={threads}")
@@ -588,11 +588,11 @@ def export(cfg: dict, con, out_dir: str = "dist") -> dict:
             con.execute("PRAGMA threads=1;")
             con.execute("SET preserve_insertion_order=true;")
             con.execute(f"""COPY (SELECT set_key, source, name, descr, n_members FROM as_set ORDER BY set_key)
-                TO '{pq}/asset_set' (FORMAT parquet, FILE_SIZE_BYTES '4MB', OVERWRITE_OR_IGNORE);""")
+                TO '{pq}/asset_set' (FORMAT parquet, COMPRESSION ZSTD, FILE_SIZE_BYTES '4MB', OVERWRITE_OR_IGNORE);""")
             con.execute(f"""COPY (SELECT set_key, ord, kind, val FROM as_set_member ORDER BY set_key, ord)
-                TO '{pq}/asset_member' (FORMAT parquet, FILE_SIZE_BYTES '4MB', OVERWRITE_OR_IGNORE);""")
+                TO '{pq}/asset_member' (FORMAT parquet, COMPRESSION ZSTD, FILE_SIZE_BYTES '4MB', OVERWRITE_OR_IGNORE);""")
             con.execute(f"""COPY (SELECT member, parent_key FROM as_memberof ORDER BY member)
-                TO '{pq}/asset_memberof' (FORMAT parquet, FILE_SIZE_BYTES '4MB', OVERWRITE_OR_IGNORE);""")
+                TO '{pq}/asset_memberof' (FORMAT parquet, COMPRESSION ZSTD, FILE_SIZE_BYTES '4MB', OVERWRITE_OR_IGNORE);""")
             con.execute("SET preserve_insertion_order=false;")
             con.execute(f"PRAGMA threads={os.environ.get('IPC_DUCKDB_THREADS', '4')};")
         except Exception as e:  # noqa  数据异常只降级, 不让整个导出失败
@@ -628,7 +628,7 @@ def export(cfg: dict, con, out_dir: str = "dist") -> dict:
                    count(DISTINCT pid) FILTER (WHERE family=6)::BIGINT AS n_v6
             FROM pathobs WHERE origin_asn IS NOT NULL
             GROUP BY origin_asn ORDER BY origin_asn
-        ) TO '{pq}/origin_counts' (FORMAT parquet, FILE_SIZE_BYTES '8MB', OVERWRITE_OR_IGNORE);""")
+        ) TO '{pq}/origin_counts' (FORMAT parquet, COMPRESSION ZSTD, FILE_SIZE_BYTES '8MB', OVERWRITE_OR_IGNORE);""")
         con.execute("SET preserve_insertion_order=false;")
         con.execute(f"PRAGMA threads={os.environ.get('IPC_DUCKDB_THREADS', '4')};")
         has_origin_counts = True

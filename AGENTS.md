@@ -32,7 +32,7 @@
 - `mrt.py` — 流式 MRT RIB 解析（v4+v6，含未压缩 `.mrt`）+ 断点续传下载；自动选 RIS/RouteViews/私有 AS4837 布局；`ingest()` 去重写工作库。AS4837 的 URL/Basic Auth 只走 `.env`，首跳本地 ASN 65311 在入库前剥离。
 - `store.py` — **DuckDB 工作库**：连接、`obs`/`meta` 表、CSV 流式灌入、`finalize`（去重 → `pathobs`/`prefix`）。
 - `geoip.py` — GeoLite 过期检查/下载、`build_geo`（三轨合并非重叠区间 + AS org）、按 family 内存 bisect 的 geo 索引。
-- `parquet_export.py` — **主发布步骤**（`ipc export-parquet`）：读工作库出两套 Parquet（`prefixes`/`paths`/`pathsearch`/`byorigin`/`geo` 等，v4+v6）+ `asnames.json`/`asnorg.json` + `meta.json`，调 `ssg`，拷前端。
+- `parquet_export.py` — **主发布步骤**（`ipc export-parquet`）：读工作库出两套 Zstd 压缩 Parquet（`prefixes`/`paths`/`pathsearch`/`byorigin`/`geo` 等，v4+v6）+ `asnames.json`/`asnorg.json` + `meta.json`，调 `ssg`，拷前端。
 - `ssg.py` — **sitemap 索引 + 分片(ASN/AS-SET/入口, 带 hreflang)+ robots**(旧的 /c/*.html 国家落地页已废弃)。`parquet_export` 另产 `data/seo/{asn,asset}.json`(边缘 SSR 紧凑数据)。
 - **边缘 SEO SSR(自托管于 CN VPS, fail-safe)**: `web/src/seo/`(`*.Seo.svelte` + `strings.js` + `worker.js`,**单向依赖**:`*.Seo.svelte`/`strings.js` 零 app 依赖;`worker.js` 仅额外引 `../lib/icons.js`(纯 FA re-export、零浏览器依赖、tree-shake 只带 iSpinner))→ `vite.ssr.config.js` 打成 `dist/_worker.js`(CF Workers advanced-mode 格式的单文件 ESM bundle,**但运行时不在 CF——由 VPS 上的 Node 跑,见下条**)。爬虫访问 `/<asn>`/`/asset/<key>`/入口页 → 注入 `#seo-shell`,SPA 启动后 `App.svelte` 按 id 移除接管(同 URL)。前缀不做 SSR。
   - **`#seo-shell` 可读首屏**：所有 UA 直接展示同一份正文、事实和内链。加载提示内联，详情就绪后 SPA 接管并保留当前 URL 的专属标题与描述。加载失败时保留详情快照。自托管 Node 以发布最后更新的 `meta.json` mtime 失效 SSR JSON 缓存。
