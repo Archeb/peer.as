@@ -4,7 +4,7 @@
 可信度低于 RPKI(第三方库任何人可注册) -> 每条对象标**来源库 + 权威/非权威**(bgp.tools 的 unauthenticated 思路)。
 
 数据源:
-  peeras: 各 IRR 的 gzip RPSL dump(RIPE/APNIC/ARIN/AFRINIC/LACNIC 权威 + RADB 第三方)。某源失败只跳过该源。
+  peeras: 各 IRR 的 gzip RPSL dump(RIPE/APNIC/ARIN/AFRINIC/LACNIC 权威 + RADB 第三方)。下载失败可回退到通过校验的缓存。
   dn42  : registry route/route6 对象即 IRR(本地仓, source=DN42, 权威)。
 
 管线:
@@ -317,12 +317,13 @@ def _rows_from_registry(cfg) -> tuple[list[tuple], list[str]]:
 
 
 def refresh(cfg: dict, force: bool = False) -> dict | None:
-    """下载/解析全部 IRR route 对象 -> cache/irr/route.csv + meta.json。开关关 -> None。某源失败仅跳过。"""
+    """下载/解析全部 IRR route 对象 -> cache/irr/route.csv + meta.json。开关关 -> None。下载失败时优先使用完整缓存。"""
     if not profile.features(cfg).get("irr", True):
         return None
     IRR_DIR.mkdir(parents=True, exist_ok=True)
     seen: set[tuple] = set()      # 去重键 = 整行(含 source) -> 同对象在多库各留一行供明细
     sources_ok: list[str] = []
+    cached_files: list[str] = []
 
     if profile.site(cfg) == "dn42":
         rows, sources_ok = _rows_from_registry(cfg)
@@ -344,7 +345,10 @@ def refresh(cfg: dict, force: bool = False) -> dict | None:
                 continue
             gz = IRR_DIR / (url.rstrip("/").split("/")[-1])
             if not _download(url, gz):
-                continue
+                if not util.valid_dump(gz, gzip_file=True):
+                    continue
+                util.log(f"  ! IRR 使用上次完整缓存 {gz.name}", err=True)
+                cached_files.append(gz.name)
             n0 = len(seen)
             try:
                 with gzip.open(gz, "rb") as fh:
@@ -365,6 +369,8 @@ def refresh(cfg: dict, force: bool = False) -> dict | None:
     meta = {"as_of": now, "count": len(seen), "sources": sorted(set(sources_ok)),
             "authoritative": sorted(AUTHORITATIVE),
             "as_of_str": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(now))}
+    if cached_files:
+        meta["cached_files"] = cached_files
     META_JSON.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
     util.log(f"  IRR route: {util.human(len(seen))} 对象 / {len(sources_ok)} 源 -> {ROUTE_CSV}")
     return meta

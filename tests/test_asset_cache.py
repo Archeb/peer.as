@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from ipcollect import asset, util
+from ipcollect import asset, irr, util
 
 
 class DumpTests(unittest.TestCase):
@@ -69,3 +69,18 @@ class DumpTests(unittest.TestCase):
                             MEMBEROF_CSV=self.dir / "reverse"):
             self.assertIn("RADB", asset.refresh(self.cfg)["sources"])
         self.assertEqual((self.dir / "sets").read_text(), "previous")
+
+    @patch("requests.get", side_effect=OSError("offline"))
+    def test_route_fallback_requires_complete_gzip(self, get):
+        cfg = {"irr_sources": [("TEST", "https://example.invalid/test.db.gz")]}
+        dump = self.dir / "test.db.gz"
+        route = gzip.compress(b"route: 192.0.2.0/24\norigin: AS123\nsource: TEST\n\n")
+        with patch.multiple(irr, IRR_DIR=self.dir, ROUTE_CSV=self.dir / "route.csv",
+                            META_JSON=self.dir / "meta.json"):
+            dump.write_bytes(route[:-4])
+            self.assertIsNone(irr.refresh(cfg))
+            dump.write_bytes(route)
+            meta = irr.refresh(cfg)
+            self.assertEqual(meta["count"], 1)
+            self.assertEqual(meta["cached_files"], [dump.name])
+            self.assertIn(",123,TEST", irr.ROUTE_CSV.read_text())
