@@ -394,7 +394,7 @@ def _export_family(con, cfg: dict, pq: Path, family: int, geo_on: bool = True, h
 # ----------------------------------------------------------------------------
 # TIER1 **必须镜像** web/src/lib/bgp.js 的 TIER1(弱/强证据门控用)。改一处务必同步两处。
 TIER1 = [174, 701, 702, 1239, 1299, 2828, 2914, 3257, 3320, 3356, 3491, 5511, 6453, 6461,
-         6762, 6830, 6939, 7018, 7473, 12956, 1273, 3549, 3551, 209]
+         6762, 6830, 7018, 7473, 12956, 1273, 3549, 3551, 209]
 
 
 def _build_asn_neigh(con, pq: Path) -> bool:
@@ -402,28 +402,36 @@ def _build_asn_neigh(con, pq: Path) -> bool:
     每条 (asn,neighbor)：d=强下游证据(neighbor 在 origin 侧 且 X 的收集器侧已过 Tier-1) / u=强上游 / w=弱上 / wd=弱下。
     **只算计数(事实)**；up/peer/down 分类不在此做、留前端 groupRelations。无 paths 则返回 False(has_asn_neigh=False)。"""
     import glob
-    files = glob.glob(str(pq / "paths" / "*.parquet")) + glob.glob(str(pq / "paths_v6" / "*.parquet"))
-    if not files:
+    sources = []
+    for suffix, v6 in [("", False), ("_v6", True)]:
+        files = glob.glob(str(pq / f"paths{suffix}" / "*.parquet"))
+        if files:
+            paths = ",".join("'" + Path(f).as_posix().replace("'", "''") + "'" for f in files)
+            sources.append(f"SELECT pid, path_arr AS a, {v6} AS v6 FROM read_parquet([{paths}])")
+    if not sources:
         return False
-    src = "read_parquet([" + ",".join("'" + f.replace("\\", "/") + "'" for f in files) + "])"
-    ft1 = "least(" + ",".join(f"coalesce(list_position(a,{x}),2000000000)" for x in TIER1) + ")"
+    src = " UNION ALL ".join(sources)
+    # HE 仅在 IPv6 路径上作为 Tier-1。
+    positions = [f"list_position(a,{x})" for x in TIER1]
+    positions.append("CASE WHEN v6 THEN list_position(a,6939) END")
+    ft1 = "least(" + ",".join(positions) + ",2000000000)"
     util.log("  asn_neigh: 预计算 AS 邻接计数(d/u/w/wd)...")
     con.execute("DROP TABLE IF EXISTS asn_neigh;")
     con.execute(f"""
         CREATE TABLE asn_neigh AS
         WITH base AS (
-            SELECT pid, path_arr AS a, len(path_arr) AS L, {ft1} AS ft1
-            FROM {src} WHERE path_arr IS NOT NULL AND len(path_arr) >= 2
+            SELECT pid, a, v6, len(a) AS L, {ft1} AS ft1
+            FROM ({src}) WHERE len(a) >= 2
         ),
         adj AS (   -- 每条路径展开成相邻 AS 对; weak = X 收集器侧之前无 Tier-1(方向证据不可靠)。带 pid/L 供取代表样本。
-            SELECT pid, L, list_extract(a, j) AS asn, list_extract(a, j + 1) AS nb, (ft1 >= j) AS weak, FALSE AS isleft
+            SELECT pid, L, v6, list_extract(a, j) AS asn, list_extract(a, j + 1) AS nb, (ft1 >= j) AS weak, FALSE AS isleft
             FROM base, range(1, L) g(j) WHERE list_extract(a, j) <> list_extract(a, j + 1)
             UNION ALL
-            SELECT pid, L, list_extract(a, j) AS asn, list_extract(a, j - 1) AS nb, (ft1 >= j) AS weak, TRUE AS isleft
+            SELECT pid, L, v6, list_extract(a, j) AS asn, list_extract(a, j - 1) AS nb, (ft1 >= j) AS weak, TRUE AS isleft
             FROM base, range(2, L + 1) g(j) WHERE list_extract(a, j) <> list_extract(a, j - 1)
         ),
         agg AS (
-            SELECT asn, nb AS neighbor,
+            SELECT asn, nb AS neighbor, bool_and(v6) AS v6_only,
                    count(*) FILTER (WHERE NOT isleft AND NOT weak)::INT AS d,
                    count(*) FILTER (WHERE isleft     AND NOT weak)::INT AS u,
                    count(*) FILTER (WHERE isleft     AND weak)::INT     AS w,
@@ -432,14 +440,14 @@ def _build_asn_neigh(con, pq: Path) -> bool:
             FROM adj WHERE asn IS NOT NULL AND nb IS NOT NULL GROUP BY asn, nb
         )
         -- 顺手取该 pid 的前缀串(ev_prefix), 详情弹窗直接显示"在哪条 prefix 上观测到"; path 仍点开按 pid 懒查。
-        SELECT g.asn, g.neighbor, g.d, g.u, g.w, g.wd, g.ev_pid, p.prefix AS ev_prefix
+        SELECT g.asn, g.neighbor, g.d, g.u, g.w, g.wd, g.v6_only, g.ev_pid, p.prefix AS ev_prefix
         FROM agg g LEFT JOIN prefix p ON p.pid = g.ev_pid;
     """)
     n = con.execute("SELECT count(*) FROM asn_neigh").fetchone()[0]
     (pq / "asn_neigh").mkdir(parents=True, exist_ok=True)
     con.execute("PRAGMA threads=1;")
     con.execute("SET preserve_insertion_order=true;")   # 按 asn 连续区段写 -> 数值区间索引可裁到 1 文件
-    con.execute(f"""COPY (SELECT asn, neighbor, d, u, w, wd, ev_pid, ev_prefix FROM asn_neigh ORDER BY asn)
+    con.execute(f"""COPY (SELECT asn, neighbor, d, u, w, wd, v6_only, ev_pid, ev_prefix FROM asn_neigh ORDER BY asn)
         TO '{pq}/asn_neigh' (FORMAT parquet, COMPRESSION ZSTD, FILE_SIZE_BYTES '6MB', OVERWRITE_OR_IGNORE);""")
     con.execute("SET preserve_insertion_order=false;")
     con.execute(f"PRAGMA threads={os.environ.get('IPC_DUCKDB_THREADS', '4')};")
