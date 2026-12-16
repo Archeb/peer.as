@@ -65,7 +65,7 @@
                   <span class="pct">{pct(r)}</span>
                 {:else if r.best_path}
                   {#if r._best}<span class="star"><Fa icon={iStar} /></span>{/if}
-                  <AsPath asns={parseBest(r.best_path)} dim={!r._best} />
+                  <AsPath prefix={r.prefix} asns={parseBest(r.best_path)} dim={!r._best} />
                 {/if}
               </td>
             {/if}

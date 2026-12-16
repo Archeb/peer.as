@@ -39,3 +39,18 @@ class ParquetTests(unittest.TestCase):
             self.assertEqual(con.execute(f"SELECT path_raw FROM '{d}/rs_paths/*.parquet'").fetchone(),
                              ("100 200 200",))
             self.assertEqual(con.execute(f"SELECT observed_peers FROM '{d}/pathsearch_v6/*.parquet'").fetchone(), (1,))
+
+    def test_he_tier1_ipv6_only(self):
+        with tempfile.TemporaryDirectory() as d, duckdb.connect() as con:
+            con.execute("""CREATE TABLE prefix AS SELECT * FROM
+                (VALUES (1, '192.0.2.0/24'), (2, '2001:db8::/32')) t(pid, prefix)""")
+            for pid, folder in enumerate(("paths", "paths_v6"), 1):
+                (Path(d) / folder).mkdir()
+                con.execute(f"""COPY (SELECT {pid} AS pid,
+                    unnest([[6939,10,11], [6939,{20 + pid},30], [174,40,50]]) AS path_arr)
+                    TO '{d}/{folder}/test.parquet' (FORMAT PARQUET)""")
+            self.assertTrue(parquet_export._build_asn_neigh(con, Path(d)))
+            rows = con.execute(f"""SELECT asn, d, wd, v6_only FROM '{d}/asn_neigh/*.parquet'
+                WHERE neighbor IN (11, 30, 50) ORDER BY asn""").fetchall()
+            self.assertEqual(rows, [(10, 1, 1, False), (21, 0, 1, False),
+                                    (22, 1, 0, True), (40, 2, 0, False)])

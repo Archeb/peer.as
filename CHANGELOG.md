@@ -6,6 +6,11 @@ PEER.AS 的功能更新记录。仅记录**面向用户的功能性变更**（�
 Feature-level changelog for PEER.AS. Only **user-facing functional changes** are listed
 (new features, visible behavior changes); pure maintenance/refactors/data refreshes are omitted. Newest first.
 
+## 2026-12-16
+
+- Hurricane Electric（AS6939）仅在 IPv6 路径和邻居分析中视为 Tier-1。
+  Hurricane Electric (AS6939) is now treated as Tier-1 only for IPv6 paths and neighbor analysis.
+
 ## 2026-12-12
 
 - **改进：ASN 和 AS-SET 首屏可直接阅读。** 加载交互式分析时即可查看采集快照和打开相关链接。交互数据加载失败时仍可阅读快照。

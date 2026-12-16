@@ -4,8 +4,8 @@
   // nav=true 时每个 ASN 可点击跳转到该 ASN 详情(stopPropagation 防触发外层行点击)。
   // arrow=true 时各跳之间用 › 连接(显式表示 AS_PATH 方向: 采集点 › … › origin)。
   // onnav: 可选自定义点击处理(收 asn)。给了就用它取代默认 showAsn —— 供首页等需要先切视图的场景。
-  let { asns, dim = false, hi = [], nav = false, arrow = false, onnav = null } = $props()
-  let toks = $derived(pathTokens(asns))
+  let { asns, prefix, dim = false, hi = [], nav = false, arrow = false, onnav = null } = $props()
+  let toks = $derived(pathTokens(asns, prefix?.includes(':')))
   let hiSet = $derived(new Set((hi || []).map(Number)))
   const go = (e, asn) => { e.stopPropagation(); if (onnav) onnav(asn); else showAsn(asn) }
 </script>

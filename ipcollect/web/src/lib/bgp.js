@@ -5,8 +5,8 @@ import { SITE } from './site.js'
 const OP_CLS = { '电信': 'op-ct', '联通': 'op-cu', '移动': 'op-cm', '国际': 'op-intl' }
 // 运营商(op)分类的英文显示名(i18n)。op 仅几个固定类别, 故在前端维护译名(类似 UI 词表), 不进 config。
 const OP_EN = { '电信': 'Telecom', '联通': 'Unicom', '移动': 'Mobile', '国际': 'International', '其他': 'Other' }
-export const TIER1 = new Set([174, 701, 702, 1239, 1299, 2828, 2914, 3257, 3320, 3356, 3491,
-  5511, 6453, 6461, 6762, 6830, 6939, 7018, 7473, 12956, 1273, 3551, 209])
+const TIER1 = new Set([174, 701, 702, 1239, 1299, 2828, 2914, 3257, 3320, 3356, 3491,
+  5511, 6453, 6461, 6762, 6830, 7018, 7473, 12956, 1273, 3551, 209])
 
 // CJK 判断/剥离: 英文界面下从中文别名/地名里滤出拉丁部分, 避免英中混排。
 const CJK_RE = /[㐀-鿿豈-﫿぀-ヿ]/
@@ -29,7 +29,9 @@ export const asnOrg = a => (S.asnOrg && S.asnOrg[a]) || ''     // GeoLite organi
 export const opOf = a => (S.meta && S.meta.asn_ops && S.meta.asn_ops[a]) || ''   // 原始分类(中文 key; 用于配色/排序)
 export const opText = a => { const o = opOf(a); return (S.lang !== 'zh' && OP_EN[o]) ? OP_EN[o] : o }   // 显示用(语言感知)
 export const opCls = a => OP_CLS[opOf(a)] || ''
-export const isTier1 = a => TIER1.has(+a)
+// HE 仅在 IPv6 上属于 Tier-1。未指定地址族时只应用双栈规则。
+export const isV6OnlyTier1 = a => +a === 6939
+export const isTier1 = (a, v6 = false) => TIER1.has(+a) || (v6 && isV6OnlyTier1(a))
 
 // 邻居关系判定(基于收集器路径方向 + Tier-1 集合)。
 // 路径方向: index0=收集器侧(上行/朝全表), 末位=origin(下行/朝边缘)。
@@ -38,8 +40,8 @@ export const isTier1 = a => TIER1.has(+a)
 // 入参 d=origin 侧出现次数, u=**经 Tier-1 校验后**的收集器侧上游证据次数(调用方已剔除 full-feed 假象)。
 // 原则: 只有绝对证据才判上游/下游, 其余一律 peer(不臆测方向)。返回 'up'|'down'|'peer'。
 const REL_HI = 0.8, REL_LO = 0.2          // 方向比阈值: ≥HI 判客户, ≤LO 判上游, 居中判 peer
-export function classifyRelation(x, y, d, u) {
-  const xt = TIER1.has(+x), yt = TIER1.has(+y)
+export function classifyRelation(x, y, d, u, v6Only = false) {
+  const xt = isTier1(x, v6Only), yt = isTier1(y, v6Only)
   if (xt && yt) return 'peer'            // 两个 Tier-1 之间只可能对等(无客户/供应商), 与方向无关
   if (yt && !xt) return 'up'              // 对方是 Tier-1、本侧不是 ⇒ 上游(绝对证据)
   const tot = d + u
@@ -93,13 +95,13 @@ const short = s => (s && s.length > 22) ? s.slice(0, 21) + '…' : s
 // AS_PATH -> [{asn,name,nameShort,op,cls,tier1}]  (供 <AsPath> 渲染; nameShort 防超长 handle 撑爆路径)
 // 折叠连续重复(AS prepend)成单 token + rep 计数: rep>1 时 UI 渲染为 "ASN ×rep"。
 // 入参可能是原始 path(含 prepend)或已折叠的 clean path(rep 恒为 1, 无副作用)。
-export function pathTokens(asns) {
+export function pathTokens(asns, v6 = false) {
   const out = []
   for (const a of asns || []) {
     const prev = out[out.length - 1]
     if (prev && prev.asn === a) { prev.rep++; continue }
     const name = asnName(a)
-    out.push({ asn: a, name, nameShort: short(name), op: opText(a), cls: opCls(a), tier1: TIER1.has(+a), rep: 1 })
+    out.push({ asn: a, name, nameShort: short(name), op: opText(a), cls: opCls(a), tier1: isTier1(a, v6), rep: 1 })
   }
   return out
 }
@@ -398,11 +400,11 @@ export function compilePathQuery(str) {
     },
   }
 }
-export function truncToTier1(asns) {
+export function truncToTier1(asns, v6 = false) {
   // 从最上游(数组头)往下找**第一个** Tier-1, 保留它到 origin 的整段 ⇒ 图的末端(最上游列)恒为 Tier-1,
   // 且经多个 Tier-1 转接的链完整保留(如 1299→174→origin、3549→3356→174→origin);
   // origin 之上、最上游 Tier-1 之前的非 Tier-1(IXP/小上游)被裁掉, 以保证「末端为 Tier-1」。
-  for (let i = 0; i < asns.length; i++) if (TIER1.has(asns[i])) return asns.slice(i)
+  for (let i = 0; i < asns.length; i++) if (isTier1(asns[i], v6)) return asns.slice(i)
   return asns.length > 1 ? asns.slice(1) : asns
 }
 

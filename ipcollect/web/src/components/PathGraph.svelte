@@ -3,7 +3,7 @@
   import { tick } from 'svelte'
   import Fa from 'svelte-fa'
   import { iNet, iClose, iZoomIn, iZoomOut, iCopy, iDownload, iCheck } from '../lib/icons.js'
-  import { truncToTier1, asnName, TIER1 } from '../lib/bgp.js'
+  import { truncToTier1, asnName, isTier1 } from '../lib/bgp.js'
   import { loadRouteServers, showAsn } from '../lib/queries.js'
   let { rec } = $props()
   const goKey = (e, asn) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); showAsn(asn) } }
@@ -246,9 +246,10 @@
   })
 
   function compute(rec, rsPaths) {
-    const tierPaths = (rec.paths || []).filter(p => p.asns?.some(a => TIER1.has(a)))
+    const v6 = rec.prefix?.includes(':')
+    const tierPaths = (rec.paths || []).filter(p => p.asns?.some(a => isTier1(a, v6)))
     const raw = [...tierPaths, ...rsPaths]
-    const visiblePath = p => p.feed ? p.asns : truncToTier1(rawOf(p))
+    const visiblePath = p => p.feed ? p.asns : truncToTier1(rawOf(p), v6)
     // A matching raw path already includes the RS peer in its aggregate.
     // Only the part beyond the first Tier-1 can add weight to the existing graph.
     const covered = new Map()
@@ -374,7 +375,7 @@
     // ── 框: 每个 (asn, 距离) 各画一个单列框。同一 AS 的各列因共享一行(Y[asn]) 而天然落在同一行。 ──
     const boxes = [], cellY = Y
     for (const asn of asns) {
-      const y = Y[asn], origin = originSet.has(asn), t1 = TIER1.has(asn), name = asnName(asn)
+      const y = Y[asn], origin = originSet.has(asn), t1 = isTier1(asn, v6), name = asnName(asn)
       for (const d of cellD.get(asn)) boxes.push({ asn, ck: asn + ':' + d, x: cx(d), y, origin, t1, name })
     }
     // ── 边: 接在格子两侧(上游出左侧、下游进右侧)。一般跨 1 列; prepend 折叠后那条上游边跨多列 ⇒ 虚线 ×span。 ──

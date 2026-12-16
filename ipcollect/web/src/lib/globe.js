@@ -5,7 +5,7 @@
 //   loading: bool                                    —— 引擎/前缀图加载中 → 只亮起点, 加载完才"生长"路由
 import worldLand from './world-land.js'
 import { TIER1_GEO } from './geo.js'
-import { asnName } from './bgp.js'
+import { asnName, isV6OnlyTier1 } from './bgp.js'
 
 const D2R = Math.PI / 180
 const clamp = (v, a, b) => v < a ? a : v > b ? b : v
@@ -119,7 +119,10 @@ export function createGlobe(canvas, opts = {}) {
     const list = []
     if (origin) list.push({ asn: origin.asn ?? -1, name: origin.line1 || '', lat: origin.lat, lon: origin.lon, rel: 'self', isOrigin: true })
     // 有路由后才铺 Tier-1: 路由经过的高亮(route), 其余作为可点击底图(tier1, 末尾淡入)
-    if (routeSet.size) for (const t of TIER1) list.push({ asn: t.asn, name: asnName(t.asn) || '', lat: t.lat, lon: t.lon, rel: routeSet.has(t.asn) ? 'route' : 'tier1' })
+    if (routeSet.size) for (const t of TIER1) {
+      if (isV6OnlyTier1(t.asn) && !origin?.ip?.includes(':')) continue
+      list.push({ asn: t.asn, name: asnName(t.asn) || '', lat: t.lat, lon: t.lon, rel: routeSet.has(t.asn) ? 'route' : 'tier1' })
+    }
     N = list.map(a => ({ ...a, ox: 0, oy: 0, vx: 0, vy: 0, sox: 0, soy: 0, bx: 0, by: 0, sx: 0, sy: 0, depth: 0, vis: 1, scl: 1, pres: 0 }))
     byAsn = {}; N.forEach(n => { byAsn[n.isOrigin ? 'ORIGIN' : n.asn] = n })
 

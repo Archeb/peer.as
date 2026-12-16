@@ -3,7 +3,7 @@
   import { S } from '../lib/store.svelte.js'
   import { t } from '../lib/i18n.js'
   import { showInsight, showAsn, scanNeighbors, runAsSet } from '../lib/queries.js'
-  import { ccLabel, isTier1, asnOrg, opText, opCls } from '../lib/bgp.js'
+  import { ccLabel, isTier1, isV6OnlyTier1, asnOrg, opText, opCls } from '../lib/bgp.js'
   import { iPrefix, iUp, iDown, iRange, iNodes, iSpinner, iUsers } from '../lib/icons.js'
   import Whois from './Whois.svelte'
   import RelGroup from './RelGroup.svelte'
@@ -105,7 +105,7 @@
         <RelGroup title={t('rel_up')} icon={iUp} items={a.neigh.up} subject={a.asn} />
         <RelGroup title={t('rel_peer')} icon={iRange} items={a.neigh.peer} subject={a.asn} />
         <RelGroup title={t('rel_down')} icon={iDown} items={a.neigh.down} subject={a.asn} />
-        <div class="relnote">{a.neigh.precomputed ? t('asn_neigh_pre') : t('asn_scanned').replace('{n}', a.neigh.scanned.toLocaleString())}{a.neigh.capped ? t('asn_capped') : ''}{t1 ? ' · ' + t('asn_rel_t1_note') : ''}</div>
+        <div class="relnote">{a.neigh.precomputed ? t('asn_neigh_pre') : t('asn_scanned').replace('{n}', a.neigh.scanned.toLocaleString())}{a.neigh.capped ? t('asn_capped') : ''}{t1 ? ' · ' + t('asn_rel_t1_note') : isV6OnlyTier1(a.asn) ? ' · ' + t('asn_rel_t1_v6_note') : ''}</div>
       {/if}
     {/if}
   {/if}

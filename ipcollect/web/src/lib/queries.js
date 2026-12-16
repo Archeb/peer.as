@@ -325,7 +325,7 @@ export async function routeTier1s(input) {
   try { paths = await q(`SELECT path_arr FROM ${rpList(pathsFileFor(m.pid))} WHERE pid=${m.pid}`) } catch (e) { /* ignore */ }
   const set = new Set(), entries = new Set(), adj = new Set()
   for (const p of paths) {
-    const t1 = Array.from(p.path_arr || []).map(Number).filter(a => isTier1(a))
+    const t1 = Array.from(p.path_arr || []).map(Number).filter(a => isTier1(a, v6))
     for (const a of t1) set.add(a)
     if (t1.length) entries.add(t1[0])
     for (let i = 0; i < t1.length - 1; i++) if (t1[i] !== t1[i + 1]) adj.add(t1[i] + '_' + t1[i + 1])
@@ -690,7 +690,8 @@ const emptyRel = () => ({ up: [], peer: [], down: [] })
 // 各侧留一条样本路径作为「依据」(首次出现即记, 不覆盖)。
 function bumpNeighbor(acc, y, side, prefix, arr) {
   let o = acc.get(y)
-  if (!o) { o = { d: 0, u: 0, w: 0, wd: 0, evd: null, evu: null }; acc.set(y, o) }
+  if (!o) { o = { d: 0, u: 0, w: 0, wd: 0, v6Only: true, evd: null, evu: null }; acc.set(y, o) }
+  if (!prefix?.includes(':')) o.v6Only = false
   o[side]++
   if (side === 'd' || side === 'wd') { if (!o.evd) o.evd = { prefix, path: arr, side: 'd' } }
   else if (!o.evu) o.evu = { prefix, path: arr, side: 'u' }   // u/w 都属收集器侧
@@ -703,7 +704,7 @@ function bumpNeighbor(acc, y, side, prefix, arr) {
 function groupRelations(asn, acc) {
   const out = emptyRel()
   for (const [y, o] of acc) {
-    const rel = classifyRelation(asn, y, o.d, o.u)         // wd/w 不传入, 不污染方向 ⇒ 仅假象者落 peer
+    const rel = classifyRelation(asn, y, o.d, o.u, o.v6Only)         // wd/w 不传入, 不污染方向 ⇒ 仅假象者落 peer
     // 依据: 预计算带代表样本 pid(点开懒查 path) + ev_prefix(直接显示在哪条前缀上观测到);
     //       旧数据全表扫路径已有现成 evd/evu(含 path/prefix/side)。
     const ev = o.ev_pid != null ? { pid: o.ev_pid, prefix: o.ev_prefix } : (rel === 'down' ? (o.evd || o.evu) : (o.evu || o.evd))
@@ -716,8 +717,9 @@ function groupRelations(asn, acc) {
 }
 // 处理一条路径: 累计 asn 两侧邻接。上/下游证据都要求路径经过 DFZ 核心(Tier-1), 否则记为假象(w/wd)。
 function accPath(acc, arr, asn, prefix) {
+  const v6 = prefix?.includes(':')
   let firstT1 = Infinity                          // 路径中第一个 Tier-1 的下标(从收集器侧起)
-  for (let j = 0; j < arr.length; j++) { if (isTier1(arr[j])) { firstT1 = j; break } }
+  for (let j = 0; j < arr.length; j++) { if (isTier1(arr[j], v6)) { firstT1 = j; break } }
   for (let i = 0; i < arr.length; i++) if (arr[i] === asn) {
     if (i < arr.length - 1 && arr[i + 1] !== asn) {
       const weakDown = firstT1 >= i                // X 左侧(收集器侧)无 Tier-1 ⇒ X 未经 DFZ(full-feed 边缘),
@@ -744,15 +746,12 @@ export async function scanNeighbors(asn) {
       const files = asnNeighFilesForAsn(asn)
       if (!files.length) { S.asnView = { ...S.asnView, neigh: { ...emptyRel(), scanned: 0, precomputed: true } }; return }
       const src = rpList(files)
-      // ev_pid 是后加的列: 数据可能比前端旧(两个 CF 项目独立部署有时间差, 如 dn42)。缺列就退而不取证据 pid,
-      // 邻居照常显示(只是无 ℹ), 不报错。下次该站重导出补上列后自动恢复证据。
-      let rows
-      try { rows = await q(`SELECT neighbor, d, u, w, wd, ev_pid, ev_prefix FROM ${src} WHERE asn=${asn}`) }
-      catch { rows = await q(`SELECT neighbor, d, u, w, wd FROM ${src} WHERE asn=${asn}`) }
+      // 新旧分片列不同。缺少 v6_only 时不对混合邻接应用 IPv6 专属规则。
+      const rows = await q(`SELECT * FROM ${src} WHERE asn=${asn}`)
       const acc = new Map()
       for (const r of rows) acc.set(Number(r.neighbor),
         { d: Number(r.d), u: Number(r.u), w: Number(r.w), wd: Number(r.wd),
-          ev_pid: r.ev_pid == null ? null : Number(r.ev_pid), ev_prefix: r.ev_prefix ?? null })
+          v6Only: !!r.v6_only, ev_pid: r.ev_pid == null ? null : Number(r.ev_pid), ev_prefix: r.ev_prefix ?? null })
       // 每对带代表样本 pid -> ℹ 依据在点开时才按 pid 懒查(loadEvidence), 不在此处取, 不拖慢 ASN 加载。
       S.asnView = { ...S.asnView, neigh: { ...groupRelations(asn, acc), scanned: rows.length, precomputed: true } }
       return

@@ -61,7 +61,7 @@
                 {:else if e}
                   <div class="evpath">
                     <span class="end">{t('ev_collector')} →</span>
-                    <AsPath asns={e.path} hi={[subject, it.asn]} arrow nav />
+                    <AsPath prefix={it.ev.prefix} asns={e.path} hi={[subject, it.asn]} arrow nav />
                     <span class="end">→ {t('ev_origin')}</span>
                   </div>
                 {:else}
