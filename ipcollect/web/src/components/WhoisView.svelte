@@ -31,14 +31,23 @@
     if (!tr) return
     const c = ccLatLon(tr.cc)
     dgOrigin = { ip: tr.ip, lat: c.lat, lon: c.lon, line1: tr.ip, line2: tr.cc ? regionName(tr.cc) : '' }
+  })
+
+  // 装饰地球只复用已启动的引擎，查询结果页和出口网格隐藏地球时也不拉路径。
+  $effect(() => {
+    if (S.ready && dgOrigin && !S.whois.kind && !S.probeExpanded && !dgRoute && !dgRouteLoading) {
+      loadGlobeRoute(dgOrigin.ip)
+    }
+  })
+  async function loadGlobeRoute(ip) {
     dgRouteLoading = true
     try {
-      const res = await routeTier1s(tr.ip)     // 你自己 IP 的路由(引擎就绪后算一次)
+      const res = await routeTier1s(ip)     // 你自己 IP 的路由(引擎就绪后算一次)
       if (res.origin_asn) { const nm = asnName(res.origin_asn) || ''; dgOrigin = { ...dgOrigin, asn: res.origin_asn, line2: 'AS' + res.origin_asn + (nm ? ' ' + nm : '') } }
       dgRoute = res
-    } catch (e) { /* ignore */ }
+    } catch { dgRoute = { asns: [], entries: [], adj: [] } }
     dgRouteLoading = false
-  })
+  }
   let dgLoading = $derived(dgRouteLoading)
 
   // 立体字 PEER.AS: 现在是查询框正上方的字标(不再是全屏背景), 与查询框作为一组纵向居中。

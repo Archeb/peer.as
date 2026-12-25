@@ -6,6 +6,11 @@ PEER.AS 的功能更新记录。仅记录**面向用户的功能性变更**（�
 Feature-level changelog for PEER.AS. Only **user-facing functional changes** are listed
 (new features, visible behavior changes); pure maintenance/refactors/data refreshes are omitted. Newest first.
 
+## 2026-12-25
+
+- 首页先显示出口 IP，点击「查看 ASN 和地理位置」或展开全部出口时再下载查询引擎和路由数据。
+  The homepage shows your IP first. Select “Show ASN and location” or expand all egresses to load the query engine and routing data.
+
 ## 2026-12-16
 
 - Hurricane Electric（AS6939）仅在 IPv6 路径和邻居分析中视为 Tier-1。
