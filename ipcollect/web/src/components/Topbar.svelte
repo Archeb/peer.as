@@ -1,6 +1,7 @@
 <script>
   import Fa from 'svelte-fa'
   import { S } from '../lib/store.svelte.js'
+  import * as db from '../lib/db.js'
   import { t } from '../lib/i18n.js'
   import { ccLabel, classifyQuery } from '../lib/bgp.js'
   import { resolveCC, searchNow, openWhoisFromBox, gotoPage, canExport } from '../lib/queries.js'
@@ -12,7 +13,8 @@
   // 结果分页 / 导出栏: 仅 global/country/subnet 表格模式且有行时显示。
   let tableMode = $derived(['global', 'country', 'subnet'].includes(S.mode) && S.rows.length > 0)
   let cc = $derived(resolveCC(S.filters.cc))
-  let cities = $derived((cc && S.meta?.cities?.[cc]) || [])
+  $effect(() => { if (cc && !S.cities) db.ensureCities?.() })
+  let cities = $derived((cc && (S.cities?.[cc] || S.meta?.cities?.[cc])) || [])
   let f = S.filters
   // dn42(!features.geo): 用 person 筛选取代国家/地区。person 列表来自 meta.persons(值=nic-hdl)。
   let personPh = $derived(S.lang === 'zh' ? '按 person 筛选 (nic-hdl)' : 'filter by person (nic-hdl)')

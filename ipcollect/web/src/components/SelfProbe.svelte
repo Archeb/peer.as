@@ -8,7 +8,7 @@
   //   · 叠(collapsed): 每族 N 张真叠在一起(第 2 张后透明), 点叠 = 切下一张; 第一张带 [+N IP] 角标。
   //   · 摊(expanded): 同一批卡飞向网格(一行≤4), v4/v6 同时发; 收回即逆过程, 同一批元素飞回叠。
   // family 由右下角 IPv4/IPv6 色标(family 背景色)标识。富集(probeIp)只改卡内文案, 不动元素。
-  import { onMount } from 'svelte'
+  import { onMount, untrack } from 'svelte'
   import Fa from 'svelte-fa'
   import { S } from '../lib/store.svelte.js'
   import { t } from '../lib/i18n.js'
@@ -71,9 +71,23 @@
     { fam: 'ip6', label: 'IPv6', accent: '#9333ea', entries: [], front: 0 },   // 紫
   ])
 
+  // 富集单张卡片(前缀/ASN/地理 + RDAP holder): 幂等, 不重复查同一张卡。
+  function enrichEntry(entry) {
+    if (!entry || entry.enriching || entry.enrichDone) return
+    entry.enriching = true
+    probeIp(entry.ip).then((info) => {
+      entry.info = info; entry.enrichDone = true; entry.enriching = false
+      const px = info && info.prefix
+      if (px) holderOrg(px).then(h => { if (h) entry.holder = h }).catch(() => {})
+    }).catch(() => { entry.enrichDone = true; entry.enriching = false })
+  }
+  function enrichAllPending() {
+    for (const fam of fams) for (const e of fam.entries) enrichEntry(e)
+  }
+
   // onSource(ip, source): 每个端点每看到一次出口 IP 就回调(带来源品牌名)。提到组件作用域,
   // 让首页最小探测与(点开后的)完整探测共用同一汇入口。
-  //  · 新 IP → 立刻插卡 + 异步库内富集(prefix/ASN/geo)在原地补;
+  //  · 新 IP → 立刻插卡; 仅当引擎已就绪或用户已展开探测时立刻富集, 否则待首屏空闲窗口再补(不抢跑 34MB WASM);
   //  · 已有该 IP → 只把来源累加进 sources(展开详情显示"来源 +N")。
   const onSource = (ip, src) => {                                // src = { name, host }
     const fi = ip.includes(':') ? 1 : 0
@@ -86,13 +100,9 @@
     }
     if (cur.length >= 4) return                                  // 每族最多 4 张(顶 + 露 3 角)
     const ei = cur.length
-    fams[fi].entries = [...cur, { ip, enriching: true, info: null, holder: '', sources: [src] }]
+    fams[fi].entries = [...cur, { ip, enriching: false, enrichDone: false, info: null, holder: '', sources: [src] }]
     reveal(fams[fi].fam + ':' + ip)                              // 排程入场动画(下一帧落入叠堆)
-    probeIp(ip).then((info) => {
-      fams[fi].entries[ei].info = info; fams[fi].entries[ei].enriching = false
-      const px = info && info.prefix
-      if (px) holderOrg(px).then(h => { if (h) fams[fi].entries[ei].holder = h })
-    }).catch(() => { fams[fi].entries[ei].enriching = false })
+    if (S.ready || S.probeExpanded || fullProbed) enrichEntry(fams[fi].entries[ei])
   }
 
   // 首页最小探测: **只**打自有端点(同源 /cdn-cgi/trace 活跃出口 + ipv4.peer.as 的 v4 出口),
@@ -107,6 +117,7 @@
   // **仅当用户主动点开 IPv4/IPv6(摊开)时才跑**, 且整页只跑一次。
   let fullProbed = false
   async function runFullProbe() {
+    enrichAllPending()
     if (fullProbed) return
     fullProbed = true
     probing = true
@@ -116,9 +127,29 @@
     maybeSettle()
   }
 
-  onMount(() => { runHomeProbe() })                 // 首页: 永远只跑最小探测
-  // 用户点开 IPv4/IPv6(摊开, expanded → true; 含深链直达 /probe)时, 懒触发一次完整探测。
-  $effect(() => { if (S.probeExpanded) runFullProbe() })
+  onMount(() => {
+    runHomeProbe()                 // 首页: 永远只跑最小探测(不触发 WASM)
+    // 首屏空闲窗口兜底: 若 App 空闲预载未触发, 2s 后在空闲期自动富集首页卡片
+    let idleId = 0
+    const idleTimer = setTimeout(() => {
+      const run = () => {
+        if (!S.whois.kind && (S.probePinned || S.probeExpanded) && S.meta) enrichAllPending()
+      }
+      if (typeof requestIdleCallback === 'function') idleId = requestIdleCallback(run, { timeout: 2000 })
+      else run()
+    }, 2000)
+    return () => {
+      clearTimeout(idleTimer)
+      if (idleId && typeof cancelIdleCallback === 'function') cancelIdleCallback(idleId)
+    }
+  })
+  // 引擎就绪(S.ready)或用户展开探测(S.probeExpanded)时立即富集全部待补卡片。
+  $effect(() => { if (S.probeExpanded) untrack(() => runFullProbe()) })
+  $effect(() => {
+    const ready = S.ready, visible = S.probePinned || S.probeExpanded
+    const n = fams[0].entries.length + fams[1].entries.length
+    if (ready && visible && n > 0) untrack(() => enrichAllPending())
+  })
 
   const stop = (e) => e.stopPropagation()
   // 隐藏态: 把每个十六进制位换成 'x'(保留 . : / 分隔符与位数), 真实 IP 不进 DOM, 截图/取证也无法还原。
@@ -277,6 +308,8 @@
     </div>
     {#if e.enriching}
       <span class="sub muted">{t('sp_analyzing')}</span>
+    {:else if !e.enrichDone}
+      <!-- 首屏延迟富集前仅展示 IP，避免误显“无覆盖” -->
     {:else if !e.info || e.info.prefix == null}
       {#if e.info && e.info.origin_asn != null}
         <div class="kv">{@render asn(e.info)}</div>

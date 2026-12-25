@@ -213,11 +213,16 @@
     // 34MB DuckDB + 全量 ASN 名按需懒加载, 期间保持 loading 转圈)。前进/后退经 popstate 重渲染(PJAX)。
     if (!whoisLanding && !traceLanding && !notFoundLanding) applyRoute({ initial: true })
 
-    // 落地在 WHOIS 首页时, 引擎本不会加载。空闲时**静默后台预载**(ensureEngine 幂等), 这样之后切到「路由分析」无感秒开;
-    // 不阻塞首屏/RDAP, 也不影响 WHOIS 视图(其忽略 S.loading)。meta 缺失则跳过(路由本就不可用)。
+    // 落地在 WHOIS 首页 / trace 视图时, 不在首屏关键路径上拉 34MB DuckDB 引擎:
+    // 等首屏绘制与交互窗口稳定后(1.8s + requestIdleCallback), 再静默后台预载(ensureEngine 幂等),
+    // 既保持首页冷启动轻量、零长任务, 又让停留片刻后卡片富集与地球路由自然浮现、切路由分析无感秒开。
     if ((S.view === 'whois' || S.view === 'trace') && S.meta) {
-      const idle = window.requestIdleCallback || (cb => setTimeout(cb, 1500))
-      idle(() => ensureEngine().catch(() => {}))
+      const idle = window.requestIdleCallback || (cb => setTimeout(cb, 0))
+      setTimeout(() => {
+        if (!S.ready && (S.view === 'whois' || S.view === 'trace') && S.meta) {
+          idle(() => ensureEngine().catch(() => {}), { timeout: 2000 })
+        }
+      }, 1800)
     }
   })
 </script>

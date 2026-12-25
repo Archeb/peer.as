@@ -22,22 +22,61 @@
 
   // ── 首页 3D 地球 doodle(纯装饰)──────────────────────────────────
   // 起点 = 用户连接 IP + 国家(cloudflare trace); 只画"你自己"这条连接的路由, 加载一次。
-  // 之后切页面路径都不再改它(不重渲染); 出结果时整块淡出。点节点/卡片 = 快速查询。
+  // 关键: 首屏只拿轻量 trace 立即渲染起点与 3D 地球, 不抢跑 ensureEngine()(避免冷启即拉 34MB WASM)。
+  // 引擎已就绪(S.ready)或首屏空闲窗口到达后再查 routeTier1s 补画 Tier-1 路由弧。
   let dgOrigin = $state(null)
   let dgRoute = $state(null)
   let dgRouteLoading = $state(false)
-  onMount(async () => {
-    const tr = await fetchTrace()
-    if (!tr) return
-    const c = ccLatLon(tr.cc)
-    dgOrigin = { ip: tr.ip, lat: c.lat, lon: c.lon, line1: tr.ip, line2: tr.cc ? regionName(tr.cc) : '' }
+  let dgRouteAttempted = false
+
+  async function loadGlobeRoute(ip) {
+    if (dgRouteAttempted || !ip) return
+    dgRouteAttempted = true
     dgRouteLoading = true
     try {
-      const res = await routeTier1s(tr.ip)     // 你自己 IP 的路由(引擎就绪后算一次)
-      if (res.origin_asn) { const nm = asnName(res.origin_asn) || ''; dgOrigin = { ...dgOrigin, asn: res.origin_asn, line2: 'AS' + res.origin_asn + (nm ? ' ' + nm : '') } }
+      const res = await routeTier1s(ip)     // 你自己 IP 的路由(引擎就绪后算一次)
+      if (res.origin_asn && dgOrigin?.ip === ip) {
+        const nm = asnName(res.origin_asn) || ''
+        dgOrigin = { ...dgOrigin, asn: res.origin_asn, line2: 'AS' + res.origin_asn + (nm ? ' ' + nm : '') }
+      }
       dgRoute = res
     } catch (e) { /* ignore */ }
     dgRouteLoading = false
+  }
+
+  onMount(() => {
+    let alive = true
+    let idleTimer = 0
+    let idleId = 0
+    fetchTrace().then(tr => {
+      if (!alive || !tr) return
+      const c = ccLatLon(tr.cc)
+      dgOrigin = { ip: tr.ip, lat: c.lat, lon: c.lon, line1: tr.ip, line2: tr.cc ? regionName(tr.cc) : '' }
+      // 若引擎尚未就绪(冷启动), 等待 App 的空闲预载(或 2s 后的空闲兜底)再富集地球路由
+      if (!S.ready) {
+        idleTimer = setTimeout(() => {
+          const run = () => {
+            if (alive && dgOrigin && !S.whois.kind && !S.probeExpanded && !dgRouteAttempted && S.meta) {
+              loadGlobeRoute(dgOrigin.ip)
+            }
+          }
+          if (typeof requestIdleCallback === 'function') idleId = requestIdleCallback(run, { timeout: 2000 })
+          else run()
+        }, 2000)
+      }
+    }).catch(() => { /* ignore */ })
+    return () => {
+      alive = false
+      clearTimeout(idleTimer)
+      if (idleId && typeof cancelIdleCallback === 'function') cancelIdleCallback(idleId)
+    }
+  })
+
+  // 引擎就绪(含热返回首页 / App 空闲预载完成)时立刻补画地球路由; 地球隐藏态不拉取
+  $effect(() => {
+    if (S.ready && dgOrigin && !S.whois.kind && !S.probeExpanded && !dgRouteAttempted) {
+      loadGlobeRoute(dgOrigin.ip)
+    }
   })
   let dgLoading = $derived(dgRouteLoading)
 
