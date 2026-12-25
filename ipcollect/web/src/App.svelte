@@ -12,18 +12,48 @@
   import Sidebar from './components/Sidebar.svelte'
   import MobileBar from './components/MobileBar.svelte'
   import Topbar from './components/Topbar.svelte'
-  import WhoisView from './components/WhoisView.svelte'
-  import RouteTraceView from './components/RouteTraceView.svelte'
   import Results from './components/Results.svelte'
-  import NotFound from './components/NotFound.svelte'
-  import DnsView from './components/DnsView.svelte'
-  import AsSetView from './components/AsSetView.svelte'
-  import IxpView from './components/IxpView.svelte'
   import InsightDrawer from './components/InsightDrawer.svelte'
-  import AboutModal from './components/AboutModal.svelte'
-  import ChangelogModal from './components/ChangelogModal.svelte'
-  import PathHelpModal from './components/PathHelpModal.svelte'
-  import ExportModal from './components/ExportModal.svelte'
+
+  // 按需懒加载次级视图与弹窗，缓存已加载的组件避免切换闪烁。
+  const VIEW_LOADERS = {
+    WhoisView: () => import('./components/WhoisView.svelte'),
+    RouteTraceView: () => import('./components/RouteTraceView.svelte'),
+    IxpView: () => import('./components/IxpView.svelte'),
+    DnsView: () => import('./components/DnsView.svelte'),
+    AsSetView: () => import('./components/AsSetView.svelte'),
+    NotFound: () => import('./components/NotFound.svelte'),
+    AboutModal: () => import('./components/AboutModal.svelte'),
+    ChangelogModal: () => import('./components/ChangelogModal.svelte'),
+    PathHelpModal: () => import('./components/PathHelpModal.svelte'),
+    ExportModal: () => import('./components/ExportModal.svelte'),
+  }
+  const views = $state({})
+  const viewInflight = new Map()
+  function ensureView(name) {
+    if (!name || views[name] || viewInflight.has(name)) return
+    const p = VIEW_LOADERS[name]().then(m => {
+      views[name] = m.default
+    }).catch(() => {
+      viewInflight.delete(name)
+    })
+    viewInflight.set(name, p)
+  }
+
+  let neededView = $derived.by(() => {
+    if (S.notFound) return 'NotFound'
+    if (S.view === 'whois') return 'WhoisView'
+    if (S.view === 'trace') return 'RouteTraceView'
+    if (S.mode === 'ixp') return 'IxpView'
+    if (S.mode === 'dns') return 'DnsView'
+    if (S.mode === 'asset') return 'AsSetView'
+    return null
+  })
+  $effect(() => { if (neededView) ensureView(neededView) })
+  $effect(() => { if (S.about) ensureView('AboutModal') })
+  $effect(() => { if (S.changelog) ensureView('ChangelogModal') })
+  $effect(() => { if (S.pathHelp) ensureView('PathHelpModal') })
+  $effect(() => { if (S.exportOpen) ensureView('ExportModal') })
 
   // 当前正在查看的详情(prefix/asn/domain/dns)对应的页标题 —— 让每个 pushState 历史项可辨识(便于翻历史记录)；
   // 无详情时回落默认页标题。随详情状态 + 语言响应式变化(与 queries.js 的 go() pushState 同源, 故历史项标题对应正确)。
@@ -109,9 +139,13 @@
   $effect(() => {
     if (!shell?.isConnected) return
     void S.nav.idx
-    if (S.notFound || S.view !== 'routing' || (landing && landing.path !== location.pathname)) return dropSeo()
+    const viewReady = !neededView || !!views[neededView]
+    if (S.notFound || S.view !== 'routing' || (landing && landing.path !== location.pathname)) {
+      if (viewReady) dropSeo()
+      return
+    }
     if (S.fatal) return landing ? keepSnapshot() : dropSeo()
-    if (S.loading) return
+    if (S.loading || !viewReady) return
     if (landing) {
       const detail = landing.path.startsWith('/asset/') ? S.asset : S.asnView
       if (!detail || detail.loading) return
@@ -144,17 +178,17 @@
     // 关键: 不能只切 view 而把目标留到下面 await 之后再解析 —— 否则首帧落在 WHOIS 首页(地球/立体字可见),
     // 等 meta 拉完才 applyRoute 出详情, 会从首页"动画收起"到详情。这里同步 applyRoute, 让首帧直接就是详情/首页终态。
     const whoisLanding = features.whoisView && (/^\/whois(\/|$)/.test(location.pathname) || (location.pathname === '/' && !qp.has('q')))
-    if (whoisLanding) { S.view = 'whois'; S.loading = false; applyRoute({ initial: true }) }
+    if (whoisLanding) { ensureView('WhoisView'); S.view = 'whois'; S.loading = false; applyRoute({ initial: true }) }
 
     // /trace 同理: 全球路由跟踪是纯前端可视化(globalping MTR), 不依赖引擎/meta。直接深开 /trace 时
     // 也立刻**同步**切到 trace 视图渲染, 否则首帧会落在「路由分析·正在加载查询引擎」boot 闪屏;
     // 引擎随后在下面空闲时静默后台预载(与首页一致)。
     const traceLanding = !whoisLanding && features.routeTrace && /^\/trace(\/|$)/.test(location.pathname)
-    if (traceLanding) { S.view = 'trace'; S.loading = false; applyRoute({ initial: true }) }
+    if (traceLanding) { ensureView('RouteTraceView'); S.view = 'trace'; S.loading = false; applyRoute({ initial: true }) }
 
     // 404 同理: 未定义的 URL 不依赖引擎/meta, 立刻同步渲染 NotFound, 不闪「路由分析·加载引擎」boot。
     const notFoundLanding = !whoisLanding && !traceLanding && isNotFoundPath()
-    if (notFoundLanding) { S.loading = false; applyRoute({ initial: true }) }
+    if (notFoundLanding) { ensureView('NotFound'); S.loading = false; applyRoute({ initial: true }) }
 
     // 选定数据宿主: 直连 CN 时同源，经过 Cloudflare 时走 data.peer.as。
     // wasm 同源打包(CN 完整自托管); CF 节点超 25MiB 的 wasm 回退外部 CDN(见 db.js wasmSrcs)。
@@ -190,7 +224,10 @@
 
 {#if S.notFound}
   <!-- 404: 完全独立的整屏页面, 不挂任何 app 外壳(无 Sidebar / Topbar / MobileBar) -->
-  <NotFound target={S.notFound.target} />
+  {#if views.NotFound}
+    {@const NotFoundComp = views.NotFound}
+    <NotFoundComp target={S.notFound.target} />
+  {/if}
 {:else}
 <div class="app">
   <Sidebar />
@@ -202,10 +239,20 @@
   {/if}
   {#if S.view === 'whois'}
     <!-- WHOIS·RDAP 独立视图(自带 MobileBar + 全宽 record, 无 Topbar 过滤器 / 无右侧详情面板) -->
-    <WhoisView />
+    {#if views.WhoisView}
+      {@const WhoisViewComp = views.WhoisView}
+      <WhoisViewComp />
+    {:else}
+      <main class="main"><div class="boot"><Fa icon={iSpinner} spin /> <span>{t('loading')}</span></div></main>
+    {/if}
   {:else if S.view === 'trace'}
     <!-- 全球路由跟踪(globalping MTR + 自有 IP 库, 3D 地球; 自带 MobileBar) -->
-    <RouteTraceView />
+    {#if views.RouteTraceView}
+      {@const RouteTraceViewComp = views.RouteTraceView}
+      <RouteTraceViewComp />
+    {:else}
+      <main class="main"><div class="boot"><Fa icon={iSpinner} spin /> <span>{t('loading')}</span></div></main>
+    {/if}
     <!-- 点击 trace 面板里的 IP/ASN -> 浮窗复用 InsightDrawer 展示 insight -->
     <InsightDrawer floating onclose={clearDetail} />
   {:else}
@@ -218,11 +265,26 @@
         {:else if S.loading}
           <div class="boot"><Fa icon={iSpinner} spin /> <span>{S.msg || t('loading')}</span></div>
         {:else if S.mode === 'ixp'}
-          <IxpView />
+          {#if views.IxpView}
+            {@const IxpViewComp = views.IxpView}
+            <IxpViewComp />
+          {:else}
+            <div class="boot"><Fa icon={iSpinner} spin /> <span>{t('loading')}</span></div>
+          {/if}
         {:else if S.mode === 'dns'}
-          <DnsView />
+          {#if views.DnsView}
+            {@const DnsViewComp = views.DnsView}
+            <DnsViewComp />
+          {:else}
+            <div class="boot"><Fa icon={iSpinner} spin /> <span>{t('loading')}</span></div>
+          {/if}
         {:else if S.mode === 'asset'}
-          <AsSetView />
+          {#if views.AsSetView}
+            {@const AsSetViewComp = views.AsSetView}
+            <AsSetViewComp />
+          {:else}
+            <div class="boot"><Fa icon={iSpinner} spin /> <span>{t('loading')}</span></div>
+          {/if}
         {:else}
           <Results />
         {/if}
@@ -232,10 +294,10 @@
   {/if}
 </div>
 {/if}
-<AboutModal />
-<ChangelogModal />
-<PathHelpModal />
-<ExportModal />
+{#if views.AboutModal}{@const AboutModalComp = views.AboutModal}<AboutModalComp />{/if}
+{#if views.ChangelogModal}{@const ChangelogModalComp = views.ChangelogModal}<ChangelogModalComp />{/if}
+{#if views.PathHelpModal}{@const PathHelpModalComp = views.PathHelpModal}<PathHelpModalComp />{/if}
+{#if views.ExportModal}{@const ExportModalComp = views.ExportModal}<ExportModalComp />{/if}
 
 <style>
   .app { display: flex; min-height: 100vh; min-height: 100dvh; }

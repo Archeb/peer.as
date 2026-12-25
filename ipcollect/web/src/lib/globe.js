@@ -28,6 +28,24 @@ function toRgb(s) {
   return '128,128,128'
 }
 
+// 夜面"城市灯"近似: 抽稀海岸线顶点(大城市多沿海) + 确定性伪随机的亮度/抖动(每帧不变)。
+// 惰性构建并缓存: 浅色/BA 主题不绘制城市灯, 零计算开销; 暗色首次绘制时建一次并跨实例复用。
+let _CITY = null
+function getCityLights() {
+  if (_CITY) return _CITY
+  const out = []
+  for (const ring of worldLand) for (let i = 0; i < ring.length; i += 2) {
+    const lon = ring[i][0], lat = ring[i][1]
+    if (Math.abs(lat) > 74) continue                                   // 极区基本无城市
+    const h = Math.abs(Math.sin(lon * 12.9898 + lat * 4.1414) * 43758.5) % 1
+    if (h > .52) continue                                              // 抽稀
+    const j = ((Math.sin(lon * 7.13 + lat * 3.7) * 1e3) % 1 + 1) % 1   // 0..1 抖动
+    out.push({ la: (lat + (j - .5) * 1.4) * D2R, lo: (lon + (j - .5) * 1.4) * D2R, b: .4 + (h * 9 % 1) * .6 })
+  }
+  _CITY = out
+  return _CITY
+}
+
 export function createGlobe(canvas, opts = {}) {
   const ctx = canvas.getContext('2d')
   const tipEl = opts.tip || null
@@ -89,17 +107,6 @@ export function createGlobe(canvas, opts = {}) {
 
   // ── 数据 ──
   const TIER1 = Object.keys(TIER1_GEO).map(a => ({ asn: +a, ...TIER1_GEO[a] }))
-  // 夜面"城市灯"近似: 抽稀海岸线顶点(大城市多沿海) + 确定性伪随机的亮度/抖动(每帧不变);
-  // 真正点亮哪些由每帧的昼夜(太阳点积)与可见性决定。预存为弧度。
-  const CITY = []
-  for (const ring of worldLand) for (let i = 0; i < ring.length; i += 2) {
-    const lon = ring[i][0], lat = ring[i][1]
-    if (Math.abs(lat) > 74) continue                                   // 极区基本无城市
-    const h = Math.abs(Math.sin(lon * 12.9898 + lat * 4.1414) * 43758.5) % 1
-    if (h > .52) continue                                              // 抽稀
-    const j = ((Math.sin(lon * 7.13 + lat * 3.7) * 1e3) % 1 + 1) % 1   // 0..1 抖动
-    CITY.push({ la: (lat + (j - .5) * 1.4) * D2R, lo: (lon + (j - .5) * 1.4) * D2R, b: .4 + (h * 9 % 1) * .6 })
-  }
   let N = [], byAsn = {}, ROUTE = [], MESH = []
   let origin = null, loading = false
   const intro = { active: false, endT: 0, fade: 0.35, edgeMap: {} }
@@ -375,7 +382,7 @@ export function createGlobe(canvas, opts = {}) {
     // ── 3) 城市灯(暖光, 加色): 整个朝向观察者的半球都亮(没有昼夜之分), 近边缘掠角渐隐 ──
     ctx.save(); ctx.globalCompositeOperation = 'lighter'
     const cr = Math.max(.8, R * .0038)
-    for (const c of CITY) {
+    for (const c of getCityLights()) {
       const p = projectLL(c.la, c.lo)
       if (p.z <= .12) continue                          // 背面/边缘掠角不画
       const a = Math.min(1, (p.z - .12) / .35) * c.b * .3

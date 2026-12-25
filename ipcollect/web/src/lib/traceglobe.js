@@ -34,13 +34,19 @@ const invMercY = y => 2 * Math.atan(Math.exp(y)) - Math.PI / 2
 const wrapPi = a => { a = (a + Math.PI) % TAU; return (a < 0 ? a + TAU : a) - Math.PI }
 const MORPH_T = 1.15         // 2D/3D 形变时长(秒)
 const STAG = .35             // 粒子错峰滑行: 各粒子延迟 0..STAG(归一化到形变进度)
-const hash1 = k => { const s = Math.sin(k) * 43758.5453; return s - Math.floor(s) }   // 确定性伪随机
+const hashU = x => {
+  x = Math.imul(x ^ (x >>> 16), 0x45d9f3b)
+  x = Math.imul(x ^ (x >>> 16), 0x45d9f3b)
+  return ((x ^ (x >>> 16)) >>> 0) / 4294967296
+}
 
-// ── 陆地多边形(GeoJSON MultiPolygon, 模块级构建一次)──
+// ── 陆地多边形(GeoJSON MultiPolygon, 首次创建地球时惰性构建并缓存, 模块求值零同步 CPU)──
 // 陆地填充的半球裁剪不再手写(球缘缝合的 winding 极易出错), 交给 d3-geo 的 clipCircle。
 // d3 按**球面 winding** 判定多边形内外: 环面积 > 2π(超过半球)即方向反了, 会被解释成补集
 // (填出海洋/整圆盘 → 拖动时"反色")。这里逐环用 geoArea 归一化, 保证 fill 永远是陆地本身。
-const LAND = (() => {
+let _LAND = null
+function getLand() {
+  if (_LAND) return _LAND
   const polys = []
   for (const ring of worldLand) {
     let r = ring
@@ -48,51 +54,80 @@ const LAND = (() => {
     if (geoArea({ type: 'Polygon', coordinates: [r] }) > TAU) r = [...r].reverse()
     polys.push([r])
   }
-  return { type: 'MultiPolygon', coordinates: polys }
-})()
+  _LAND = { type: 'MultiPolygon', coordinates: polys }
+  return _LAND
+}
 
-// ── 粒子化陆地 ── 不实心填充陆地: 把 LAND 画到等距圆柱 mask 上, 用 R2 低差异序列在「墨卡托
+// ── 粒子化陆地 ── 不实心填充陆地: 把 LAND 画到等距圆柱 mask 上(1024x512), 用 R2 低差异序列在「墨卡托
 // 平面」上均匀撒点(而非球面等面积) → 2D 地图上密度天然均匀, 不会赤道密两极稀。逐点查 mask 留
 // 陆地点。每颗带: 地理笛卡尔向量(3D 旋转)、墨卡托 y(2D 端)、纬度门控权重 w3=cos²lat(3D 时按
 // 此概率保留 → 还原球面均匀)、独立门控随机数、亮度/亮星/闪烁/错峰(确定性, 帧间稳定)。
-function buildParticles(N) {
-  const MW = 2048, MH = 1024, S = MW / TAU
-  const cv = document.createElement('canvas'); cv.width = MW; cv.height = MH
-  const mc = cv.getContext('2d', { willReadFrequently: true })
-  mc.fillStyle = '#fff'; mc.beginPath()
-  geoPath(geoEquirectangular().translate([MW / 2, MH / 2]).scale(S), mc)(LAND); mc.fill()
-  const mask = mc.getImageData(0, 0, MW, MH).data
+// 粒子仅在 2D/3D 形变中段使用: 分片按时间预算推进 + 模块级缓存, 首帧零阻塞(避免长任务)。
+let _partJob = null
+function getParticleJob(N) {
+  if (_partJob && _partJob.N === N) return _partJob
+  const MW = 1024, MH = 512, S = MW / TAU
   const la = new Float32Array(N), lo = new Float32Array(N)
   const vx = new Float32Array(N), vy = new Float32Array(N), vz = new Float32Array(N)
   const my = new Float32Array(N), br = new Float32Array(N), dl = new Float32Array(N), ph = new Float32Array(N)
   const w3 = new Float32Array(N), uu = new Float32Array(N)
   const big = new Uint8Array(N)
-  // R2 低差异序列(塑性数): 在墨卡托矩形 [−π,π]×[−Ymax,Ymax] 上极均匀铺点(优于纯随机)
+  // 不打乱: R2 序列本身低差异, 前缀 [0,k) 就是在地图上均匀分布的子集(越往后越细分)。按 zoom 取
+  // 前缀即可动态调疏密, 分片未全部完成时已生成的前缀同样在全图均匀分布。
+  const data = { n: 0, la, lo, vx, vy, vz, my, br, w3, uu, dl, ph, big }
   const G = 1.32471795724474602596, A1 = 1 / G, A2 = 1 / (G * G)
   const cap = Math.ceil(N * 4.2)                   // 墨卡托图上陆地约占 ~24%, 超采到 ~4.2N 候选
-  let n = 0
-  for (let i = 0; i < cap && n < N; i++) {
-    const xr = (.5 + A1 * i) % 1, yr = (.5 + A2 * i) % 1
-    const o = (xr - .5) * TAU, Y = (yr - .5) * 2 * MERC_MAX
-    const a = invMercY(Y)                           // 墨卡托 y → 纬度
-    const ix = Math.min(MW - 1, Math.max(0, (MW / 2 + o * S) | 0))
-    const iy = Math.min(MH - 1, Math.max(0, (MH / 2 - a * S) | 0))
-    if (mask[(iy * MW + ix) * 4 + 3] < 128) continue
-    la[n] = a; lo[n] = o; my[n] = Y
-    const cl = Math.cos(a)
-    vx[n] = cl * Math.cos(o); vy[n] = cl * Math.sin(o); vz[n] = Math.sin(a)
-    w3[n] = Math.max(.04, cl * cl)                  // 3D 保留概率(cos²lat → 球面均匀; 极点留少量)
-    uu[n] = hash1(i * 5.917)                         // 门控随机数(独立均匀)
-    const h = hash1(i * 1.317)
-    br[n] = .42 + .58 * h * h                        // 亮度偏暗分布(h² 压低中位)
-    big[n] = hash1(i * 2.71) > .982 ? 1 : 0          // ~2% 亮星(十字增辉)
-    dl[n] = hash1(i * 3.137) * STAG
-    ph[n] = hash1(i * 4.733)
-    n++
+  let mask = null, i = 0, done = false
+
+  function initMask() {
+    const cv = document.createElement('canvas'); cv.width = MW; cv.height = MH
+    const mc = cv.getContext('2d', { willReadFrequently: true })
+    mc.fillStyle = '#fff'; mc.beginPath()
+    geoPath(geoEquirectangular().translate([MW / 2, MH / 2]).scale(S), mc)(getLand()); mc.fill()
+    mask = mc.getImageData(0, 0, MW, MH).data
   }
-  // 不打乱: R2 序列本身低差异, 前缀 [0,k) 就是在地图上均匀分布的子集(越往后越细分)。按 zoom 取
-  // 前缀即可动态调疏密, 缩小时点依旧均匀。(打乱会让前缀退化成随机子集 → 出现泊松团块、不均匀。)
-  return { n, la, lo, vx, vy, vz, my, br, w3, uu, dl, ph, big }
+
+  function step(budgetMs = 8) {
+    if (done) return true
+    const t0 = performance.now()
+    if (!mask) {
+      initMask()
+      if (performance.now() - t0 >= budgetMs) return false
+    }
+    let n = data.n
+    while (i < cap && n < N) {
+      const end = Math.min(cap, i + 4096)
+      for (; i < end && n < N; i++) {
+        const xr = (.5 + A1 * i) % 1, yr = (.5 + A2 * i) % 1
+        const o = (xr - .5) * TAU, Y = (yr - .5) * 2 * MERC_MAX
+        const a = invMercY(Y)                           // 墨卡托 y → 纬度
+        const ix = Math.min(MW - 1, Math.max(0, (MW / 2 + o * S) | 0))
+        const iy = Math.min(MH - 1, Math.max(0, (MH / 2 - a * S) | 0))
+        if (mask[(iy * MW + ix) * 4 + 3] < 128) continue
+        la[n] = a; lo[n] = o; my[n] = Y
+        const cl = Math.cos(a)
+        vx[n] = cl * Math.cos(o); vy[n] = cl * Math.sin(o); vz[n] = Math.sin(a)
+        w3[n] = Math.max(.04, cl * cl)                  // 3D 保留概率(cos²lat → 球面均匀; 极点留少量)
+        uu[n] = hashU(Math.imul(i, 374761393) ^ 0x9e3779b9)  // 门控随机数(独立均匀)
+        const h = hashU(Math.imul(i, 668265263) ^ 0x85ebca6b)
+        br[n] = .42 + .58 * h * h                        // 亮度偏暗分布(h² 压低中位)
+        big[n] = hashU(Math.imul(i, 2147483647) ^ 0xc2b2ae35) > .982 ? 1 : 0  // ~2% 亮星(十字增辉)
+        dl[n] = hashU(Math.imul(i, 1274126177) ^ 0x27d4eb2f) * STAG
+        ph[n] = hashU(Math.imul(i, 1597334677) ^ 0x165667b1)
+        n++
+      }
+      if (performance.now() - t0 >= budgetMs) break
+    }
+    data.n = n
+    if (i >= cap || n >= N) {
+      done = true
+      mask = null
+    }
+    return done
+  }
+
+  _partJob = { N, data, step, isDone: () => done }
+  return _partJob
 }
 
 function toRgb(s) {
@@ -166,6 +201,7 @@ function mvEuler(m) {
 }
 
 export function createTraceGlobe(canvas, opts = {}) {
+  const LAND = getLand()
   const ctx = canvas.getContext('2d')
   const tipEl = opts.tip || null
   const onpick = opts.onpick || null
@@ -238,8 +274,30 @@ export function createTraceGlobe(canvas, opts = {}) {
   const PT_POOL = SMALL ? 150000 : 400000    // 粒子池上限(池越大封顶越晚、增长区间越大, 也越吃 CPU; 卡就调小)
   const PT_DENS = SMALL ? 70000 : 190000     // 密度系数(drawN ≈ DENS·zoom²; 越大整体越密)
   const PT_MIN = SMALL ? 18000 : 40000       // 最少绘制数(主要保 2D 全图缩到很小时仍可读)
-  const parts = buildParticles(PT_POOL)
+  const partJob = getParticleJob(PT_POOL)
+  const parts = partJob.data
   let pcv = null, pcx = null, pimg = null, p8 = null, p32 = null
+  let partTimer = 0, partIdle = 0, destroyed = false
+  function cancelPartBuild() {
+    if (partTimer) { clearTimeout(partTimer); partTimer = 0 }
+    if (partIdle && typeof cancelIdleCallback === 'function') { cancelIdleCallback(partIdle); partIdle = 0 }
+  }
+  function pumpParts(urgent = false) {
+    if (destroyed || partJob.isDone()) return
+    cancelPartBuild()
+    const run = (deadline) => {
+      partTimer = 0; partIdle = 0
+      if (destroyed || partJob.isDone()) return
+      const budget = urgent ? 12 : (deadline ? Math.min(10, Math.max(4, deadline.timeRemaining() - 2)) : 8)
+      if (!partJob.step(budget)) pumpParts(urgent)
+    }
+    if (!urgent && typeof requestIdleCallback === 'function') {
+      partIdle = requestIdleCallback(run, { timeout: 1000 })
+    } else {
+      partTimer = setTimeout(() => run(null), urgent ? 0 : 32)
+    }
+  }
+  if (!partJob.isDone()) partTimer = setTimeout(() => pumpParts(false), 450)
 
   // 视空间叠加旋转(trackball): 横拖绕屏幕竖轴、纵拖绕屏幕横轴 —— 复合出任意朝向, 无固定地轴。
   // 2D 下退化为地图平移(经度回绕、纬度截断); 形变进行中(~1s)不接管, 避免两套姿态互搏。
@@ -319,6 +377,7 @@ export function createTraceGlobe(canvas, opts = {}) {
     to2d = !!to2d
     if (to2d === mode2d) return
     mode2d = to2d
+    if (!partJob.isDone()) { partJob.step(10); pumpParts(true) }
     if (to2d) {
       const e = mvEuler(qMat(q))                   // [λ,φ,γ](度), 中心经纬 = (−λ, −φ)
       lam0 = wrapPi(-e[0] * D2R); Y0 = clamp(mercYof(-e[1] * D2R), -MERC_MAX, MERC_MAX)
@@ -1145,6 +1204,7 @@ export function createTraceGlobe(canvas, opts = {}) {
   return {
     setData, setLocations, setHold, setMode, focus, setHidden, setHideLoc, setLockNorth, recenter, reset, setHome, fitRoute,
     destroy() {
+      destroyed = true; cancelPartBuild()
       cancelAnimationFrame(raf); ro.disconnect()
       window.removeEventListener('mousemove', onMove); surf.removeEventListener('mouseleave', onLeave); surf.removeEventListener('mousedown', onDown)
       window.removeEventListener('mousemove', onWinMove); window.removeEventListener('mouseup', onWinUp)

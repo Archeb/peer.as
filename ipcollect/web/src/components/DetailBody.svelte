@@ -1,3 +1,8 @@
+<script module>
+  let _pathGraph = null
+  let _pathGraphP = null
+</script>
+
 <script>
   // 详情正文(按 S.detailKind 分派): ASN -> AsnDetail; 域名 -> DomainDetail; 前缀/IP -> 本组件内联渲染
   // (概览 pill + MOAS + PathGraph + 上下级 + paths 表 + IRR/RPKI + IP WHOIS)。
@@ -9,12 +14,24 @@
   import { holderOrg } from '../lib/rdap.js'
   import { showInsight, showAsn } from '../lib/queries.js'
   import { iStar, iUp, iDown, iSpinner } from '../lib/icons.js'
-  import PathGraph from './PathGraph.svelte'
   import AsPath from './AsPath.svelte'
   import Whois from './Whois.svelte'
   import AsnDetail from './AsnDetail.svelte'
   import DomainDetail from './DomainDetail.svelte'
   import OriginStatus from './OriginStatus.svelte'
+
+  let PathGraphComp = $state(_pathGraph)
+  function ensurePathGraph() {
+    if (PathGraphComp) return
+    if (_pathGraph) { PathGraphComp = _pathGraph; return }
+    if (!_pathGraphP) {
+      _pathGraphP = import('./PathGraph.svelte').then(m => {
+        _pathGraph = m.default
+        return _pathGraph
+      }).catch(e => { _pathGraphP = null; throw e })
+    }
+    _pathGraphP.then(c => { PathGraphComp = c }).catch(() => {})
+  }
 
   let ins = $derived(S.insight)
   // 库内无前缀覆盖该 IP(bareIp): 只渲染 WHOIS/RDAP/IRR, BGP 路径/路由图/父子段全部换成占位。
@@ -36,6 +53,13 @@
   let originsOpen = $state(false)
   $effect(() => { ins?.prefix; originsOpen = false })
   let shownOrigins = $derived(ins?.origins ? (originsOpen ? ins.origins : ins.origins.slice(0, ORIGINS_HEAD)) : [])
+
+  // 仅当渲染前缀路由图(ins.paths)时按需加载 PathGraph chunk。
+  $effect(() => {
+    if (S.detailKind !== 'asn' && S.detailKind !== 'domain' && ins && !ins.loading && !ins.error && !bare && ins.paths) {
+      ensurePathGraph()
+    }
+  })
 
   // IP 所属组织(RDAP inetnum 持有者): 与 origin ASN(运营商)不同, 实时查、失败静默。换前缀重置。
   let holder = $state('')
@@ -95,7 +119,11 @@
   {:else}
   <h3 class="dsec" data-sec="graph">{t('graph_title')}</h3>
   {#key ins.prefix}
-  <PathGraph rec={{ paths: ins.paths, pid: ins.pid, origin_asn: ins.origin_asn, origins: ins.origins?.map(o => o.asn), prefix: ins.prefix }} />
+  {#if PathGraphComp}
+    <PathGraphComp rec={{ paths: ins.paths, pid: ins.pid, origin_asn: ins.origin_asn, origins: ins.origins?.map(o => o.asn), prefix: ins.prefix }} />
+  {:else}
+    <div class="dload"><Fa icon={iSpinner} spin /> {t('loading')}</div>
+  {/if}
   {/key}
 
   <div class="rel" data-sec="rel">
