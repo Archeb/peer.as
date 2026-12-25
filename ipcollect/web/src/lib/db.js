@@ -285,9 +285,7 @@ export function ensureEngine() {
       const asnP = getData(`/asnames.json${dv()}`).then(n => {
         S.asnNames = n
         setAsnNameData({ full: n, reg: rawMeta && rawMeta.asn_names, regEn: rawMeta && rawMeta.asn_names_en })
-        const warm = () => warmAsnNameIndex()
-        if (typeof requestIdleCallback === 'function') requestIdleCallback(warm, { timeout: 2000 })
-        else setTimeout(warm, 300)
+        warmAsnNameIndex()
       }).catch(() => {})
       // asnorg.json(2.84MB raw, 仅用于可选组织名展示): 后台异步填充 S.asnOrg, 不阻塞 S.ready。
       getData(`/asnorg.json${dv()}`).then(o => { S.asnOrg = o }).catch(() => {})

@@ -234,25 +234,139 @@ export function classifyQuery(s) {
 // (O(1), 绝不再 Object.keys)。单键查询(asnName 等)仍走 S.*(单次 get, 廉价)。
 let _srcFull = null, _srcReg = null, _srcRegEn = null
 let _idxNames = null, _idxAsns = null, _bFull = null, _bReg = null, _bRegEn = null
+let _job = null
+const _now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now())
+const WARM_SLICE_MS = 6     // 每片空闲预热预算(ms), 远低于 50ms Long Task 阈值(避免 TBT 尖峰)
+const WARM_BATCH = 512      // 每批处理条目数后再检时, 降低 performance.now() 调用频度
+
+function _currentSources() {
+  return {
+    full: _srcFull || S.asnNames || {},
+    reg: _srcReg || (S.meta && S.meta.asn_names) || {},
+    regEn: _srcRegEn || (S.meta && S.meta.asn_names_en) || {},
+  }
+}
+function _sameSources(a, b) { return a.full === b.full && a.reg === b.reg && a.regEn === b.regEn }
+function _clearWarmTimer(job) {
+  if (!job || job.timer == null) return
+  if (job.timerKind === 'idle' && typeof cancelIdleCallback === 'function') cancelIdleCallback(job.timer)
+  else clearTimeout(job.timer)
+  job.timer = null; job.timerKind = null
+}
+function _cancelWarm() {
+  if (!_job) return
+  _clearWarmTimer(_job)
+  _job = null
+}
+function _createJob(src) {
+  return {
+    full: src.full, reg: src.reg, regEn: src.regEn,
+    sources: [src.reg, src.regEn, src.full],
+    si: 0, keys: null, ki: 0,
+    names: [], asns: [],
+    timer: null, timerKind: null,
+  }
+}
+function _commitJob(job) {
+  _idxNames = job.names; _idxAsns = job.asns
+  _bFull = job.full; _bReg = job.reg; _bRegEn = job.regEn
+}
+// 增量推进一步: 在 budget 毫秒内处理尽可能多的条目; 返回 true 表示全部完成。
+function _stepJob(job, t0, budget) {
+  while (job.si < job.sources.length) {
+    const obj = job.sources[job.si]
+    if (job.keys == null) {
+      job.keys = obj ? Object.keys(obj) : []
+      job.ki = 0
+      // 大表(如 8万+ 键的 full)仅 Object.keys 就可能耗尽本片预算 -> 先让出主线程再进入循环, 防止叠加成 Long Task。
+      if (job.keys.length > WARM_BATCH && _now() - t0 >= budget) return false
+    }
+    const keys = job.keys, len = keys.length
+    while (job.ki < len) {
+      const end = Math.min(len, job.ki + WARM_BATCH)
+      for (let i = job.ki; i < end; i++) {
+        const k = keys[i], name = obj[k]
+        if (!name) continue
+        const a = +k
+        if (!a) continue
+        job.asns.push(a); job.names.push(String(name).toLowerCase())
+      }
+      job.ki = end
+      if (_now() - t0 >= budget) return false
+    }
+    job.si++; job.keys = null; job.ki = 0
+  }
+  return true
+}
+function _finishJobSync(job) {
+  while (job.si < job.sources.length) {
+    const obj = job.sources[job.si]
+    const keys = job.keys != null ? job.keys : (obj ? Object.keys(obj) : [])
+    for (let i = job.ki; i < keys.length; i++) {
+      const k = keys[i], name = obj[k]
+      if (!name) continue
+      const a = +k
+      if (!a) continue
+      job.asns.push(a); job.names.push(String(name).toLowerCase())
+    }
+    job.si++; job.keys = null; job.ki = 0
+  }
+}
+function _scheduleWarm(job) {
+  const run = deadline => {
+    if (_job !== job) return
+    job.timer = null; job.timerKind = null
+    const hasRem = deadline && !deadline.didTimeout && typeof deadline.timeRemaining === 'function'
+    if (hasRem && deadline.timeRemaining() < 2) { _scheduleWarm(job); return }
+    const budget = hasRem ? Math.min(WARM_SLICE_MS, deadline.timeRemaining() - 1) : WARM_SLICE_MS
+    try {
+      if (_stepJob(job, _now(), budget)) { _job = null; _commitJob(job) }
+      else if (_job === job) _scheduleWarm(job)
+    } catch { if (_job === job) _job = null }
+  }
+  if (typeof requestIdleCallback === 'function') {
+    job.timerKind = 'idle'
+    job.timer = requestIdleCallback(run, { timeout: 2000 })
+  } else {
+    job.timerKind = 'timeout'
+    job.timer = setTimeout(() => run(null), 16)
+  }
+}
+
 // db.js 数据到位后调用, 传入原始明文对象(asnames.json 全量 + meta.asn_names / asn_names_en)。
 export function setAsnNameData({ full, reg, regEn } = {}) {
   if (full !== undefined) _srcFull = full || null
   if (reg !== undefined) _srcReg = reg || null
   if (regEn !== undefined) _srcRegEn = regEn || null
-  _idxNames = null   // 源已更新 -> 失效, 下次 buildIndex 重建
+  _cancelWarm()
+  _idxNames = null; _idxAsns = null   // 源已更新 -> 取消在途预热并失效, 下次重建
 }
 function buildIndex() {
-  const full = _srcFull || S.asnNames || {}
-  const reg = _srcReg || (S.meta && S.meta.asn_names) || {}
-  const regEn = _srcRegEn || (S.meta && S.meta.asn_names_en) || {}
-  if (_idxNames && full === _bFull && reg === _bReg && regEn === _bRegEn) return   // 引用一致 = 已建好, O(1)
-  const names = [], asns = []
-  const add = obj => { for (const k in obj) { const name = obj[k]; if (!name) continue; const a = +k; if (!a) continue; asns.push(a); names.push(String(name).toLowerCase()) } }
-  add(reg); add(regEn); add(full)
-  _idxNames = names; _idxAsns = asns; _bFull = full; _bReg = reg; _bRegEn = regEn
+  const src = _currentSources()
+  if (_idxNames && src.full === _bFull && src.reg === _bReg && src.regEn === _bRegEn) return   // 引用一致 = 已建好, O(1)
+  // 若匹配当前数据源的增量预热仍在进行中, 直接同步补完剩余项(不从头返工), 保证搜索结果 100% 完整确定。
+  let job = _job
+  if (job && _sameSources(job, src)) {
+    _clearWarmTimer(job)
+    _job = null
+  } else {
+    _cancelWarm()
+    job = _createJob(src)
+  }
+  _finishJobSync(job)
+  _commitJob(job)
 }
-// 数据加载后调用: 在空闲期把索引建好, 让首次搜索也是热路径(不阻塞、不卡首键)。
-export function warmAsnNameIndex() { try { buildIndex() } catch { /* 数据未就绪, 之后查询时会再建 */ } }
+// 数据加载后调用: 分片在空闲期增量预热索引(每片 ≤6ms, 不制造 Long Task), 让首次搜索也尽量走热路径。
+export function warmAsnNameIndex() {
+  try {
+    const src = _currentSources()
+    if (_idxNames && src.full === _bFull && src.reg === _bReg && src.regEn === _bRegEn) return
+    if (_job && _sameSources(_job, src)) return
+    _cancelWarm()
+    _job = _createJob(src)
+    _scheduleWarm(_job)
+  } catch { /* 数据未就绪, 之后查询时会再建 */ }
+}
 
 // prev 字符是否「词内」(字母/数字/下划线) —— 等价旧的 !/\W/, 但免正则(热循环里快很多)。
 function isWordChar(c) { return (c >= 48 && c <= 57) || (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c === 95 }
