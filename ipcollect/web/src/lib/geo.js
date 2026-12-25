@@ -44,19 +44,27 @@ export const CC_CENTROID = {
 
 // trace: 取用户连接 IP(ip)与国家(loc)。失败返回 null(不阻塞页面)。
 // 走**同源** /cdn-cgi/trace: 海外/CF 节点 = 真 CF trace(真实 loc); GeoDNS 把 peer.as 解到本机(CN Caddy)
-// = 自产 trace(loc=CN)。原 default.peer.as 子域已下线, 故不再用它。
+// = 自产 trace(loc=CN, edge=cn)。原 default.peer.as 子域已下线, 故不再用它。
+// 全局共享单次 in-flight/缓存 promise: db.configure() / WhoisView / SelfProbe.probeHomeIps / NotFound 共用,
+// 消除首页 3 次重复请求 /cdn-cgi/trace。
 const TRACE_URL = (typeof location !== 'undefined' ? location.origin : 'https://peer.as') + '/cdn-cgi/trace'
-export async function fetchTrace() {
-  try {
-    const r = await fetch(TRACE_URL, { cache: 'no-store' })
-    if (!r.ok) return null
-    const txt = await r.text()
-    const kv = {}
-    for (const line of txt.split('\n')) { const i = line.indexOf('='); if (i > 0) kv[line.slice(0, i)] = line.slice(i + 1) }
-    if (!kv.ip) return null
-    // colo = CF 边缘数据中心代码(如 SJC); edge = 自托管 CN 镜像专有标记(real CF 不返回)。
-    return { ip: kv.ip, cc: (kv.loc || '').toUpperCase(), colo: kv.colo || '', edge: kv.edge || '' }
-  } catch (e) { return null }
+let _tracePromise = null
+export function fetchTrace() {
+  if (!_tracePromise) {
+    _tracePromise = (async () => {
+      try {
+        const r = await fetch(TRACE_URL, { cache: 'no-store' })
+        if (!r.ok) return null
+        const txt = await r.text()
+        const kv = {}
+        for (const line of txt.split(/\r?\n/)) { const i = line.indexOf('='); if (i > 0) kv[line.slice(0, i)] = line.slice(i + 1) }
+        if (!kv.ip && !kv.edge) return null
+        // colo = CF 边缘数据中心代码(如 SJC); edge = 自托管 CN 镜像专有标记(real CF 不返回)。
+        return { ip: kv.ip || '', cc: (kv.loc || '').toUpperCase(), colo: kv.colo || '', edge: kv.edge || '' }
+      } catch (e) { return null }
+    })()
+  }
+  return _tracePromise
 }
 
 // 国家 → 坐标(缺失给一个海上默认, 避免 NaN)。
@@ -285,13 +293,21 @@ const OWN_TRACE = [
 export async function probeHomeIps(onSource) {
   const hostOf = (u) => { try { return new URL(u).host } catch (e) { return u } }
   let defaultIp = null
-  await Promise.all(OWN_TRACE.map(async (s, i) => {
-    const ip0 = await traceIp(s.url)
-    if (!ip0) return
-    const ip = normalizeIp(ip0)
-    if (i === 0) defaultIp = ip                                  // 同源 /cdn-cgi/trace = 活跃栈出口
-    if (onSource) { try { onSource(ip, { name: s.name, host: hostOf(s.url) }) } catch (e) { /* UI 回调异常不拖累探测 */ } }
-  }))
+  // 同源 /cdn-cgi/trace 复用全局 fetchTrace() promise(与 configure()/WhoisView 去重); ipv4.peer.as 独立探测强制 v4 出口。
+  await Promise.all([
+    fetchTrace().then(tr => {
+      const ip0 = tr?.ip
+      if (!ip0) return
+      const ip = normalizeIp(ip0)
+      defaultIp = ip                                             // 同源 /cdn-cgi/trace = 活跃栈出口
+      if (onSource) { try { onSource(ip, { name: OWN_TRACE[0].name, host: hostOf(OWN_TRACE[0].url) }) } catch (e) { /* UI 回调异常不拖累探测 */ } }
+    }),
+    traceIp(OWN_TRACE[1].url).then(ip0 => {
+      if (!ip0) return
+      const ip = normalizeIp(ip0)
+      if (onSource) { try { onSource(ip, { name: OWN_TRACE[1].name, host: hostOf(OWN_TRACE[1].url) }) } catch (e) { /* UI 回调异常不拖累探测 */ } }
+    }),
+  ])
   return { defaultIp }
 }
 

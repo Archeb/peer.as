@@ -4,6 +4,8 @@
   <meta charset="UTF-8" />
   <!-- 客户端路由(/4842、/1.1.1.0/24 等深层路径)下, 让相对资源与 document.baseURI 锚定站点根 -->
   <base href="/" />
+  <link rel="preconnect" href="https://data.peer.as" crossorigin />
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
   <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <!-- PWA: 可安装为桌面/主屏应用(独立窗口)。SW 已在 main.js 注册, 数据缓存维持现状(HTTP 缓存 + ?v=) -->

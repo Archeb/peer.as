@@ -3,6 +3,7 @@ import { S } from './store.svelte.js'
 import { features } from './site.js'
 import { t } from './i18n.js'
 import { warmAsnNameIndex, setAsnNameData } from './bgp.js'
+import { fetchTrace } from './geo.js'
 import { progressBegin, progressSet, progressFinish, progressAbort } from './progress.js'
 // DuckDB-WASM 资产经 Vite `?url` 打包: 输出带内容 hash 的独立资源(不内联到 JS), 随 dist 部署。
 // **wasm 自托管的边界**: CN 镜像(Caddy, 无大小限制)同源托管完整 wasm;**CF Pages 单文件 ≤25MiB,
@@ -70,11 +71,14 @@ async function selectEntry() {
     return edge
   }
   // 只有直连 Caddy 才带 edge=cn。Cloudflare 的 loc 只表示访客位置。
-  const ac = new AbortController()
-  const timer = setTimeout(() => ac.abort(), 1200)
+  // 复用 geo.fetchTrace() 共享 promise(消除首页重复 /cdn-cgi/trace 请求), 仍保留 1200ms 入口判定超时。
+  let timer
   try {
-    const r = await fetch('/cdn-cgi/trace', { cache: 'no-store', signal: ac.signal })
-    if (r.ok && /(?:^|\r?\n)edge=cn(?:\r?\n|$)/.test(await r.text())) {
+    const tr = await Promise.race([
+      fetchTrace(),
+      new Promise(r => { timer = setTimeout(() => r(null), 1200) }),
+    ])
+    if (tr?.edge === 'cn') {
       DATA = SAME
       edge = 'cn'
     }
@@ -189,16 +193,17 @@ export async function initDuck() {
     eh:  { mainModule: wasmEh,  mainWorker: workerEh },
   })
   const variant = picked.mainModule === wasmEh ? 'eh' : 'mvp'
-  progressSet(0.06)
-  // worker.js + 大 wasm 都过 Cache Storage(跨刷新命中); wasmSrcs 给候选: CN 镜像优先 / 同源 / CDN 兜底。
+  progressSet(0.08)
+  // worker.js + 大 wasm 并行经 Cache Storage 拉取(跨刷新命中); wasmSrcs 给候选: CN 镜像优先 / 同源 / CDN 兜底。
   // cdnName 用 duckdb 官方原名(CDN 上即此名): worker=duckdb-browser-<v>.worker.js, wasm=duckdb-<v>.wasm。
-  const workerUrl = await cachedBlobURL(`${variant}.worker.js`,
-    wasmSrcs(picked.mainWorker, `duckdb-browser-${variant}.worker.js`, false), 'text/javascript', false)
-  progressSet(0.10)
-  // wasm 是首载主成本(~34/39MB): 流式上报真实下载进度, 占进度条 0.10→0.78 段(缓存命中则瞬时跳过)。
-  const wasmUrl = await cachedBlobURL(`${variant}.wasm`,
-    wasmSrcs(picked.mainModule, `duckdb-${variant}.wasm`, true), 'application/wasm', true,
-    frac => progressSet(0.10 + frac * 0.68), WASM_BYTES[variant])
+  // wasm 是首载主成本(~34/39MB): 流式上报真实下载进度, 占进度条 0.08→0.78 段(缓存命中则瞬时跳过)。
+  const [workerUrl, wasmUrl] = await Promise.all([
+    cachedBlobURL(`${variant}.worker.js`,
+      wasmSrcs(picked.mainWorker, `duckdb-browser-${variant}.worker.js`, false), 'text/javascript', false),
+    cachedBlobURL(`${variant}.wasm`,
+      wasmSrcs(picked.mainModule, `duckdb-${variant}.wasm`, true), 'application/wasm', true,
+      frac => progressSet(0.08 + frac * 0.70), WASM_BYTES[variant]),
+  ])
 
   const worker = new Worker(workerUrl)
   const logger = new duckdb.ConsoleLogger(duckdb.LogLevel.WARNING)
@@ -254,23 +259,28 @@ export function ensureEngine() {
   if (_enginePromise) return _enginePromise
   _enginePromise = (async () => {
     S.loading = true
-    // meta 失败不阻断引擎初始化(App 会另置 fatal); 但 happy path 必须等到, 否则查询读空文件清单。
-    // 捕获原始 meta(明文, 非 $state 代理): AS 名反查索引要迭代 asn_names / asn_names_en, 用明文绕开代理 trap。
-    let rawMeta = null
-    try { rawMeta = await ensureMeta() } catch (e) { /* meta 不可达: 查询将空, App 已置 fatal */ }
-    // asnames 到位后, 把原始明文对象交给 bgp 建索引(不迭代代理), 并在空闲期预建 —— 不落在首次按键上, 免首搜卡顿。
-    const asnP = getData(`/asnames.json${dv()}`).then(n => {
-      S.asnNames = n
-      setAsnNameData({ full: n, reg: rawMeta && rawMeta.asn_names, regEn: rawMeta && rawMeta.asn_names_en })
-      const warm = () => warmAsnNameIndex()
-      if (typeof requestIdleCallback === 'function') requestIdleCallback(warm, { timeout: 2000 })
-      else setTimeout(warm, 300)
-    }).catch(() => {})
-    const orgP = getData(`/asnorg.json${dv()}`).then(o => { S.asnOrg = o }).catch(() => {})
+    // 先等 configure() 敲定 edge / DATA, 再把 initDuck() 与 ensureMeta()+asnames 并行跑起来,
+    // 让 meta.json 与 DuckDB JS/worker/wasm 同时下载。
+    await configure()
+    const metaAndNamesP = (async () => {
+      // meta 失败不阻断引擎初始化(App 会另置 fatal); 但 happy path 必须等到, 否则查询读空文件清单。
+      // 捕获原始 meta(明文, $state.raw 非深代理): AS 名反查索引迭代 asn_names / asn_names_en 零代理开销。
+      let rawMeta = null
+      try { rawMeta = await ensureMeta() } catch (e) { /* meta 不可达: 查询将空, App 已置 fatal */ }
+      const asnP = getData(`/asnames.json${dv()}`).then(n => {
+        S.asnNames = n
+        setAsnNameData({ full: n, reg: rawMeta && rawMeta.asn_names, regEn: rawMeta && rawMeta.asn_names_en })
+        const warm = () => warmAsnNameIndex()
+        if (typeof requestIdleCallback === 'function') requestIdleCallback(warm, { timeout: 2000 })
+        else setTimeout(warm, 300)
+      }).catch(() => {})
+      // asnorg.json(2.84MB raw, 仅用于可选组织名展示): 后台异步填充 S.asnOrg, 不阻塞 S.ready。
+      getData(`/asnorg.json${dv()}`).then(o => { S.asnOrg = o }).catch(() => {})
+      await asnP
+    })()
     try { await initDuck() }
     catch (e) { progressAbort(); S.fatal = `DuckDB-WASM: ${e.message}`; S.loading = false; _enginePromise = null; throw e }
-    try { await asnP } catch (e) { /* 可选, 忽略 */ }
-    try { await orgP } catch (e) { /* 可选, 忽略 */ }
+    try { await metaAndNamesP } catch (e) { /* 可选, 忽略 */ }
     S.ready = true; S.loading = false; S.msg = ''
   })()
   return _enginePromise
