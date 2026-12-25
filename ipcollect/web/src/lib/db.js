@@ -202,6 +202,7 @@ export async function initDuck() {
 
   const worker = new Worker(workerUrl)
   const logger = new duckdb.ConsoleLogger(duckdb.LogLevel.WARNING)
+  resetParquetCache()
   db = new duckdb.AsyncDuckDB(logger, worker)
   progressSet(0.80)
   await db.instantiate(wasmUrl, picked.pthreadWorker)
@@ -210,10 +211,10 @@ export async function initDuck() {
   // 每个分片只发一条普通 GET(200, 无 Range 头) —— 直接整片下。我们的分片是手工小分片 + 文件级
   // 区间裁剪(prefixes_ip/pathsearch_origin 等), 本就不依赖 duckdb 的 Range 部分读; 整片 GET 让
   // 不可变 ?v= URL 100% 落浏览器磁盘缓存(max-age=1y), 二次访问/重复查询零网络, 且消灭首屏串行
-  // HEAD RTT 链。forceFullHTTPReads 需配 allowFullHTTPReads=true(否则全 GET 分支不执行)。
+  // HEAD RTT 链。forceFullHttpReads 需配 allowFullHttpReads=true(否则全 GET 分支不执行)。
   await db.open({
     path: ':memory:',
-    filesystem: { reliableHeadRequests: false, allowFullHTTPReads: true, forceFullHTTPReads: true },
+    filesystem: { reliableHeadRequests: false, allowFullHttpReads: true, forceFullHttpReads: true },
   })
   URL.revokeObjectURL(workerUrl)
   URL.revokeObjectURL(wasmUrl)   // instantiate 已读完 wasm, 释放 blob
@@ -335,14 +336,138 @@ async function selfHostExtBroken(repo, variant) {
   }
 }
 
-// 跑 SQL, 返回普通对象数组 (顶层 BigInt -> Number)
-export async function q(sql) {
-  const res = await conn.query(sql)
+// ── Parquet 分片并行预取 + 内存 LRU 缓存(registerFileBuffer) ────────────────────────
+// DuckDB-WASM 1.32 对 http(s):// 路径在 glob()/checkFile() 阶段仍会逐文件发同步 HEAD XHR,
+// 且多文件数组在单线程 worker 内串行 GET。对常规点查/多表 JOIN(≤12 个分片)改为:
+//   1) 浏览器 fetch() 并行拉取所有未命中分片(带 ?v= 命中 HTTP immutable 磁盘缓存, 零 HEAD);
+//   2) registerFileBuffer 注册为本地虚拟名(pq_N.parquet) -> DuckDB 直接内存读, 零 XHR/HEAD;
+//   3) 带活跃引用计数(refs)与字节/文件数上限的 LRU 淘汰(dropFile 释放 WASM 堆内存)。
+// 大规模全表扫描(如 pathsearch 40+ 分片 ~400MB)超过阈值时跳过内存缓存, 直接走 DuckDB 原生
+// forceFullHttpReads 流式读取, 避免撑爆 WASM 内存。
+const PQ_PREFETCH_MAX_FILES = 12
+const PQ_CACHE_MAX_BYTES = 80 * 1024 * 1024
+const PQ_CACHE_MAX_FILES = 32
+const PQ_LIST_RE = /read_parquet\(\[(?:'[^']*'(?:,\s*'[^']*')*)\]\)/g
+const PQ_URL_RE = /'(https?:\/\/[^']+)'/g
+const _pqCache = new Map()      // url -> { url, vname, size, refs, lastUsed }
+const _pqInflight = new Map()   // url -> Promise<entry>
+let _pqTotalBytes = 0, _pqSeq = 0, _pqTick = 0
+
+function resetParquetCache() {
+  _pqCache.clear()
+  _pqInflight.clear()
+  _pqTotalBytes = 0
+}
+
+async function fetchParquetBuf(url) {
+  const load = async u => {
+    const r = await fetch(u)
+    if (!r.ok) throw new Error(`${u} → ${r.status}`)
+    const buf = await r.arrayBuffer()
+    // 校验 Parquet magic 'PAR1', 防止 SPA-200 HTML 或截断响应被注入 DuckDB
+    if (buf.byteLength < 12) throw new Error(`${u} → truncated (${buf.byteLength}B)`)
+    const u8 = new Uint8Array(buf, 0, 4)
+    if (u8[0] !== 0x50 || u8[1] !== 0x41 || u8[2] !== 0x52 || u8[3] !== 0x31) {
+      throw new Error(`${u} → invalid parquet`)
+    }
+    return buf
+  }
+  try { return await load(url) }
+  catch (e) {
+    if (features.cnMirror && DATA !== OVERSEAS && url.startsWith(`${DATA}/`)) {
+      const fb = `${OVERSEAS}${url.slice(DATA.length)}`
+      DATA = OVERSEAS; edge = 'cf'
+      return await load(fb)
+    }
+    throw e
+  }
+}
+
+function evictParquet(reserveBytes = 0) {
+  const maxBytes = Math.max(0, PQ_CACHE_MAX_BYTES - reserveBytes)
+  if (_pqTotalBytes <= maxBytes && _pqCache.size <= PQ_CACHE_MAX_FILES) return
+  const idle = [..._pqCache.values()].filter(e => e.refs === 0).sort((a, b) => a.lastUsed - b.lastUsed)
+  for (const e of idle) {
+    if (_pqTotalBytes <= maxBytes && _pqCache.size <= PQ_CACHE_MAX_FILES) break
+    _pqCache.delete(e.url)
+    _pqTotalBytes = Math.max(0, _pqTotalBytes - e.size)
+    db?.dropFile(e.vname).catch(() => {})
+  }
+}
+
+async function acquireParquet(url) {
+  for (;;) {
+    const hit = _pqCache.get(url)
+    if (hit) {
+      hit.refs++
+      hit.lastUsed = ++_pqTick
+      return hit
+    }
+    let p = _pqInflight.get(url)
+    if (!p) {
+      p = (async () => {
+        const buf = await fetchParquetBuf(url)
+        evictParquet(buf.byteLength)
+        const vname = `pq_${++_pqSeq}.parquet`
+        await db.registerFileBuffer(vname, new Uint8Array(buf))
+        const entry = { url, vname, size: buf.byteLength, refs: 0, lastUsed: ++_pqTick }
+        _pqCache.set(url, entry)
+        _pqTotalBytes += entry.size
+        return entry
+      })().finally(() => { _pqInflight.delete(url) })
+      _pqInflight.set(url, p)
+    }
+    const entry = await p
+    if (_pqCache.get(url) === entry) {
+      entry.refs++
+      entry.lastUsed = ++_pqTick
+      return entry
+    }
+  }
+}
+
+function releaseParquet(entries) {
+  for (const e of entries) e.refs = Math.max(0, e.refs - 1)
+  evictParquet()
+}
+
+function extractParquetUrls(sql) {
+  const urls = new Set()
+  for (const m of sql.matchAll(PQ_LIST_RE)) {
+    for (const u of m[0].matchAll(PQ_URL_RE)) urls.add(u[1])
+  }
+  return [...urls]
+}
+
+function rowsToObjects(res) {
   return res.toArray().map(row => {
     const o = row.toJSON()
     for (const k in o) if (typeof o[k] === 'bigint') o[k] = Number(o[k])
     return o
   })
+}
+
+// 跑 SQL, 返回普通对象数组 (顶层 BigInt -> Number)
+export async function q(sql) {
+  const urls = db ? extractParquetUrls(sql) : []
+  if (!urls.length || urls.length > PQ_PREFETCH_MAX_FILES) {
+    return rowsToObjects(await conn.query(sql))
+  }
+  const acquired = []
+  try {
+    const map = new Map()
+    await Promise.all(urls.map(async u => {
+      const e = await acquireParquet(u)
+      acquired.push(e)
+      map.set(u, e.vname)
+    }))
+    const rewritten = sql.replace(PQ_LIST_RE, m =>
+      m.replace(PQ_URL_RE, (_, u) => map.has(u) ? `'${map.get(u)}'` : `'${u}'`)
+    )
+    return rowsToObjects(await conn.query(rewritten))
+  } finally {
+    if (acquired.length) releaseParquet(acquired)
+  }
 }
 
 // HTTP 不支持 glob -> 用 meta.files 的显式文件清单; 每个 URL 带 ?v=<数据版本> 做缓存失效。
