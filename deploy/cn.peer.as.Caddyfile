@@ -37,15 +37,21 @@
 	}
 	respond @preflight 204
 
-	# 缓存: hash 资产(/assets/*)与 parquet 长缓存 immutable(parquet 带 ?v= 版本, 安全); meta.json 必校验; asnames 较长缓存。
+	# 缓存: hash 资产(/assets/*)、parquet 与带 ?v= 的静态 JSON 长缓存 immutable; 静态图标/国旗长缓存 SWR; meta.json 与 sw.js 必校验。
 	@assets path /assets/* /duckdb/* /duckdb-ext/*
 	header @assets Cache-Control "public, max-age=31536000, immutable"
 	@parquet path /data/parquet/* /data/prefixes/*
 	header @parquet Cache-Control "public, max-age=31536000, immutable"
 	@meta path /data/meta.json
 	header @meta Cache-Control "no-cache"
-	@asn path /data/asnames.json
-	header @asn Cache-Control "public, max-age=86400"
+	@sw path /sw.js
+	header @sw Cache-Control "no-cache"
+	@datajson path /data/asnames.json /data/asnorg.json /data/cities.json
+	header @datajson Cache-Control "public, max-age=31536000, immutable"
+	@static_media path /flags/* /favicon.svg /icons.svg /dmit.svg /icon-*.png /apple-touch-icon.png
+	header @static_media Cache-Control "public, max-age=604800, stale-while-revalidate=2592000"
+	@manifest path /manifest.webmanifest
+	header @manifest Cache-Control "public, max-age=86400, stale-while-revalidate=604800"
 
 	# wasm Content-Type 兜底(双保险)。
 	@wasm path *.wasm

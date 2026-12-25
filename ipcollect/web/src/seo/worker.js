@@ -18,9 +18,14 @@ const TRACE_OG_VERSION = '4'
 // ── isolate 级缓存(promise) ──────────────────────────────────────────
 let _ctx
 const jsonCache = new Map()
+const ASSET_SRC_PRIO = ['RIPE', 'APNIC', 'ARIN', 'AFRINIC', 'LACNIC', 'RIPE-NONAUTH', 'RADB', 'DN42']
+let _assetBareSrc = null
+let _assetBareIdx = null
 function setCtx(env, base, host) {
   if (!_ctx || _ctx.version !== env.DATA_VERSION) {
     jsonCache.clear()
+    _assetBareSrc = null
+    _assetBareIdx = null
     const dataOrigin = host && host.includes('dn42') ? null : (env.DATA_ORIGIN || 'https://data.peer.as')
     _ctx = { env, base, dataOrigin, version: env.DATA_VERSION }
   }
@@ -128,6 +133,58 @@ async function traceMeta(traceId) {
   } catch { return null }
 }
 
+function assetSrcRank(src) {
+  const i = ASSET_SRC_PRIO.indexOf(String(src || '').toUpperCase())
+  return i < 0 ? 99 : i
+}
+
+// 裸名 -> 最佳带源键(如 AS-HURRICANE -> RADB::AS-HURRICANE) 的 O(1) 反查索引, 随 asset.json 缓存一次构建。
+// 择优口径与 queries.js pickBestAssetSource 保持一致: 非空(c>0)优先 -> ASSET_SRC_PRIO 优先级 -> 成员数 c 降序。
+function getAssetBareIndex(sets) {
+  if (_assetBareSrc === sets && _assetBareIdx) return _assetBareIdx
+  const idx = new Map()
+  for (const k in sets) {
+    if (!Object.hasOwn(sets, k)) continue
+    const a = sets[k]
+    if (!a) continue
+    const sep = k.indexOf('::')
+    const bare = String(a.n || (sep >= 0 ? k.slice(sep + 2) : k)).toUpperCase()
+    if (!bare) continue
+    const curKey = idx.get(bare)
+    if (!curKey) { idx.set(bare, k); continue }
+    const cur = sets[curKey]
+    const ac = Number(a.c) || 0, cc = Number(cur?.c) || 0
+    if ((ac > 0) !== (cc > 0)) {
+      if (ac > 0) idx.set(bare, k)
+      continue
+    }
+    const ar = assetSrcRank(a.s || (sep >= 0 ? k.slice(0, sep) : ''))
+    const curSep = curKey.indexOf('::')
+    const cr = assetSrcRank(cur?.s || (curSep >= 0 ? curKey.slice(0, curSep) : ''))
+    if (ar !== cr) {
+      if (ar < cr) idx.set(bare, k)
+      continue
+    }
+    if (ac > cc) idx.set(bare, k)
+  }
+  _assetBareSrc = sets
+  _assetBareIdx = idx
+  return idx
+}
+
+function resolveAsset(sets, rawKey) {
+  const k = String(rawKey || '').trim()
+  if (!k) return null
+  if (Object.hasOwn(sets, k)) return { key: k, a: sets[k] }
+  const up = k.toUpperCase()
+  if (up !== k && Object.hasOwn(sets, up)) return { key: up, a: sets[up] }
+  if (!up.includes('::')) {
+    const bestKey = getAssetBareIndex(sets).get(up)
+    if (bestKey && Object.hasOwn(sets, bestKey)) return { key: bestKey, a: sets[bestKey] }
+  }
+  return null
+}
+
 // 渲染一个 SEO 路由的正文 -> {body} 或 null(数据缺失则回退给 SPA)。
 async function renderRoute(r, lang, brand, env, base) {
   if (r.kind === 'entry') {
@@ -146,9 +203,10 @@ async function renderRoute(r, lang, brand, env, base) {
   if (r.kind === 'asset') {
     const sets = await assetData()
     if (!sets) throw new Error('AS-SET data unavailable')
-    const a = Object.hasOwn(sets, r.key) && sets[r.key]
-    if (!a) return null
-    const props = { lang, setKey: r.key, source: a.s || '', descr: a.d || '', count: a.c || 0, members: a.m || [], brand }
+    const hit = resolveAsset(sets, r.key)
+    if (!hit) return null
+    const { key, a } = hit
+    const props = { lang, setKey: key, source: a.s || '', descr: a.d || '', count: a.c || 0, members: a.m || [], brand }
     return { props, body: render(AssetSeo, { props }).body }
   }
   return null
@@ -392,7 +450,7 @@ async function renderNetworks(url, request, env) {
     const path = url.pathname.replace(/\/+$/, '')
     if (path === '/networks') {
       const html = renderNetHub(net, lang, brand, `https://peer.as/networks`)
-      return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=3600', 'x-seo-ssr': 'networks' } })
+      return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=3600, stale-while-revalidate=86400', 'x-seo-ssr': 'networks' } })
     }
     const m = /^\/networks\/([A-Za-z]{2})(?:\/(\d{1,4}))?$/.exec(path)
     if (!m) return env.ASSETS.fetch(request)
@@ -400,7 +458,7 @@ async function renderNetworks(url, request, env) {
     const [names, counts] = await Promise.all([asnames(), asnData()])
     const html = renderNetCountry(net, names, counts, cc, page, lang, brand, `/networks/${cc}`)
     if (!html) return env.ASSETS.fetch(request)
-    return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=3600', 'x-seo-ssr': 'networks-cc' } })
+    return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=3600, stale-while-revalidate=86400', 'x-seo-ssr': 'networks-cc' } })
   } catch (e) {
     return env.ASSETS.fetch(request)
   }
@@ -480,14 +538,14 @@ async function renderIxps(url, request, env) {
     const path = url.pathname.replace(/\/+$/, '')
     if (path === '/ixps') {
       const html = renderIxHub(ixd, lang, brand, `https://peer.as/ixps`)
-      return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=3600', 'x-seo-ssr': 'ixps' } })
+      return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=3600, stale-while-revalidate=86400', 'x-seo-ssr': 'ixps' } })
     }
     const m = /^\/ixps\/([A-Za-z]{2})(?:\/(\d{1,4}))?$/.exec(path)
     if (!m) return env.ASSETS.fetch(request)
     const cc = m[1].toUpperCase(), page = m[2] ? parseInt(m[2], 10) : 1
     const html = renderIxCountry(ixd, cc, page, lang, brand, `/ixps/${cc}`)
     if (!html) return env.ASSETS.fetch(request)
-    return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=3600', 'x-seo-ssr': 'ixps-cc' } })
+    return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=3600, stale-while-revalidate=86400', 'x-seo-ssr': 'ixps-cc' } })
   } catch (e) {
     return env.ASSETS.fetch(request)
   }
@@ -547,7 +605,11 @@ export default {
       const cHost = canonicalHost(host)
       const nt = r.kind === 'entry' && r.page === 'trace' ? url.searchParams.get('nt') : null
       const validNt = nt && /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(nt) ? nt : null
-      const canonical = `https://${cHost}${url.pathname}${validNt ? `?nt=${encodeURIComponent(validNt)}` : ''}`
+      const resolvedAssetKey = r.kind === 'asset' ? (rendered.props?.setKey || r.key) : null
+      const canonicalPath = (resolvedAssetKey && resolvedAssetKey !== r.key)
+        ? `/asset/${encodeURIComponent(resolvedAssetKey)}`
+        : url.pathname
+      const canonical = `https://${cHost}${canonicalPath}${validNt ? `?nt=${encodeURIComponent(validNt)}` : ''}`
       const brandUrl = `https://${cHost}/`
       const htmlLang = lang === 'zh' ? 'zh-CN' : 'en'
 
@@ -581,13 +643,14 @@ export default {
             url: canonical, inLanguage: htmlLang, isPartOf: site, variableMeasured: vars }] }
       } else {
         const { source, count } = rendered.props
-        const x = assetText(lang, { ...rendered.props, key: r.key })
+        const key = resolvedAssetKey
+        const x = assetText(lang, { ...rendered.props, key })
         title = x.title; desc = x.desc; cta = x.cta
-        const vars = [{ '@type': 'PropertyValue', name: 'AS-SET', value: r.key }]
+        const vars = [{ '@type': 'PropertyValue', name: 'AS-SET', value: key }]
         if (source) vars.push({ '@type': 'PropertyValue', name: 'Source', value: source })
         vars.push({ '@type': 'PropertyValue', name: 'Direct members', value: count })
         jsonld = { '@context': 'https://schema.org', '@graph': [site,
-          { '@type': 'Dataset', name: r.key, description: desc,
+          { '@type': 'Dataset', name: key, description: desc,
             url: canonical, inLanguage: htmlLang, isPartOf: site, variableMeasured: vars }] }
       }
 
@@ -601,7 +664,7 @@ export default {
         const ver = await ogVersion()
         const vq = ver ? `&v=${ver}` : ''
         if (r.kind === 'asn') ogImage = `${OG}/asn.png?n=${r.asn}${vq}`
-        else if (r.kind === 'asset') ogImage = `${OG}/asset.png?k=${encodeURIComponent(r.key)}${vq}`
+        else if (r.kind === 'asset') ogImage = `${OG}/asset.png?k=${encodeURIComponent(resolvedAssetKey)}${vq}`
         else if (r.kind === 'entry' && r.page === 'trace' && validNt)
           ogImage = `${OG}/trace.png?nt=${encodeURIComponent(validNt)}&v=${TRACE_OG_VERSION}`
         else ogImage = `${OG}/home.png${ver ? `?v=${ver}` : ''}`
@@ -616,7 +679,7 @@ export default {
       return new Response(html, {
         headers: {
           'content-type': 'text/html; charset=utf-8',
-          'cache-control': 'public, max-age=300, must-revalidate',
+          'cache-control': 'public, max-age=300, s-maxage=1800, stale-while-revalidate=86400',
           'x-seo-ssr': r.kind,
         },
       })

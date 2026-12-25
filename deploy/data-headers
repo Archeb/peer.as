@@ -1,5 +1,5 @@
 # 数据 Pages 项目(bgp-insights-data / data.peer.as)的 _headers。
-# 前端 DuckDB-WASM 跨源整片 GET 读取 -> 需 CORS *;parquet 带 ?v= 版本可长缓存;meta.json 必校验。
+# 前端 DuckDB-WASM 跨源整片 GET 读取 -> 需 CORS *;parquet 与带 ?v= 的静态 JSON 可长缓存;meta.json 必校验。
 /data/*
   Access-Control-Allow-Origin: *
   Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges, ETag
@@ -10,6 +10,10 @@
 /data/meta.json
   Cache-Control: no-cache
 /data/asnames.json
-  Cache-Control: public, max-age=86400
+  Cache-Control: public, max-age=31536000, immutable
+/data/asnorg.json
+  Cache-Control: public, max-age=31536000, immutable
+/data/cities.json
+  Cache-Control: public, max-age=31536000, immutable
 /data/seo/*
   Cache-Control: public, max-age=3600

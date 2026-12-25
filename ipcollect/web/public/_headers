@@ -24,10 +24,14 @@
 # meta.json and CF concatenates both headers (no-cache + max-age) — ambiguous.
 /data/meta.json
   Cache-Control: no-cache
-# asnames.json is fetched with ?v= → safe to cache long. (List explicitly, not
-# /data/*.json, so it never overlaps the meta.json rule above.)
+# Versioned JSON datasets fetched with ?v= → safe to cache forever. (List
+# explicitly, never /data/*.json, so they never overlap the meta.json rule.)
 /data/asnames.json
-  Cache-Control: public, max-age=86400
+  Cache-Control: public, max-age=31536000, immutable
+/data/asnorg.json
+  Cache-Control: public, max-age=31536000, immutable
+/data/cities.json
+  Cache-Control: public, max-age=31536000, immutable
 
 # Service Worker — must revalidate so updates propagate promptly. (Browsers cap
 # SW script HTTP caching at 24h regardless, but be explicit.) Long-caching it
