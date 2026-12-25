@@ -54,9 +54,9 @@
   $effect(() => { ins?.prefix; originsOpen = false })
   let shownOrigins = $derived(ins?.origins ? (originsOpen ? ins.origins : ins.origins.slice(0, ORIGINS_HEAD)) : [])
 
-  // 仅当渲染前缀路由图(ins.paths)时按需加载 PathGraph chunk。
+  // 进入前缀详情时即并行预载 PathGraph chunk(裸 IP 无图跳过)，避免数据返回后再补载引发 CLS。
   $effect(() => {
-    if (S.detailKind !== 'asn' && S.detailKind !== 'domain' && ins && !ins.loading && !ins.error && !bare && ins.paths) {
+    if (S.detailKind === 'prefix' && !bare) {
       ensurePathGraph()
     }
   })
@@ -122,7 +122,7 @@
   {#if PathGraphComp}
     <PathGraphComp rec={{ paths: ins.paths, pid: ins.pid, origin_asn: ins.origin_asn, origins: ins.origins?.map(o => o.asn), prefix: ins.prefix }} />
   {:else}
-    <div class="dload"><Fa icon={iSpinner} spin /> {t('loading')}</div>
+    <div class="graph-placeholder"><Fa icon={iSpinner} spin /> {t('loading')}</div>
   {/if}
   {/key}
 
@@ -204,6 +204,10 @@
   }
   .dload { color: var(--muted); padding: 30px 0; font-size: 13px; }
   .dload.err { color: var(--bad, #dc2626); }
+  .graph-placeholder {
+    min-height: 180px; display: flex; align-items: center; justify-content: center; gap: 8px;
+    color: var(--muted); font-size: 12.5px; background: var(--alt); border: 1px solid var(--line); border-radius: 8px;
+  }
   h2 { font: 600 15px var(--mono); margin: 0 0 7px; color: var(--fg); }
   h2 .loc { color: var(--muted); font-weight: 400; font-size: 13px; font-family: var(--sans); }
   .pill { font-size: 11.5px; color: var(--muted); margin-bottom: 6px; line-height: 1.7; }

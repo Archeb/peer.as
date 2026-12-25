@@ -202,7 +202,7 @@
     background: var(--inbg); color: var(--fg); border: 1px solid var(--line); box-shadow: none;
   }
   .whoisbtn:hover:not(:disabled) { filter: none; border-color: var(--accent); color: var(--accent); }
-  .statusline { margin-top: 9px; min-height: 16px; font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 8px; }
+  .statusline { margin-top: 9px; min-height: 26px; font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 8px; }
   .statusline .msg { min-width: 0; flex: 1; }
   /* 状态行加载图标: 任意查询 / 引擎加载进行中(S.busy)时转动。 */
   .statusline .spin { flex: 0 0 auto; display: inline-flex; align-items: center; color: var(--accent); font-size: 11px; }

@@ -1,4 +1,5 @@
 <script>
+  import { untrack } from 'svelte'
   import Fa from 'svelte-fa'
   import { S } from '../lib/store.svelte.js'
   import { t } from '../lib/i18n.js'
@@ -16,6 +17,63 @@
   let hasPath = $derived((S.filters.path || '').trim().length > 0)
   let weightedPath = $derived(hasPath && !!S.meta?.has_path_weights)
   let cols = $derived(4 + (hasPath ? 1 : 0)) // prefix, origin, loc, #path (+seg col always) (+match)
+
+  // 渐进式表格渲染: 每次 S.rows 变化只首绘 60 行，滚动接近底部哨兵时再按帧追加 60 行，
+  // 避免 500 行(10k+ DOM 节点)一次性挂载阻塞主线程。
+  const INIT_ROWS = 60
+  const CHUNK_ROWS = 60
+  let visibleCount = $state(INIT_ROWS)
+  let sentinelEl = $state(null)
+  let visibleRows = $derived(S.rows.length > visibleCount ? S.rows.slice(0, visibleCount) : S.rows)
+  let hasMoreRows = $derived(visibleCount < S.rows.length)
+
+  $effect(() => {
+    const rows = S.rows
+    visibleCount = Math.min(INIT_ROWS, rows.length)
+  })
+
+  $effect(() => {
+    const pid = S.selectedPid
+    if (pid == null) return
+    const rows = S.rows
+    const vc = untrack(() => visibleCount)
+    if (vc >= rows.length) return
+    const idx = rows.findIndex(r => r.pid === pid)
+    if (idx >= vc) visibleCount = Math.min(rows.length, idx + CHUNK_ROWS)
+  })
+
+  $effect(() => {
+    const el = sentinelEl
+    if (!el || !hasMoreRows) return
+    let rafId = 0
+    const pump = () => {
+      rafId = 0
+      const cur = untrack(() => visibleCount)
+      const total = S.rows.length
+      if (cur >= total) return
+      visibleCount = Math.min(total, cur + CHUNK_ROWS)
+      rafId = requestAnimationFrame(() => {
+        rafId = 0
+        if (el.isConnected && untrack(() => visibleCount) < S.rows.length) {
+          if (el.getBoundingClientRect().top <= window.innerHeight + 400) pump()
+        }
+      })
+    }
+    if (typeof IntersectionObserver !== 'function') {
+      rafId = requestAnimationFrame(pump)
+      return () => { if (rafId) cancelAnimationFrame(rafId) }
+    }
+    const io = new IntersectionObserver((entries) => {
+      if (entries.some(e => e.isIntersecting) && !rafId) {
+        rafId = requestAnimationFrame(pump)
+      }
+    }, { root: null, rootMargin: '400px 0px' })
+    io.observe(el)
+    return () => {
+      io.disconnect()
+      if (rafId) cancelAnimationFrame(rafId)
+    }
+  })
 
   function rowClick(r) {
     if (S.selectedPid === r.pid) closeInsight()
@@ -43,7 +101,7 @@
         </tr>
       </thead>
       <tbody>
-        {#each S.rows as r, i (i)}
+        {#each visibleRows as r, i (i)}
           {@const sel = S.selectedPid === r.pid}
           {@const low = isLowVis(r)}
           <tr class="prow" class:hit={r._best} class:selected={sel} onclick={() => rowClick(r)}>
@@ -82,6 +140,9 @@
       </tbody>
     </table>
   </div>
+  {#if hasMoreRows}
+    <div class="more-sentinel" bind:this={sentinelEl} aria-hidden="true"></div>
+  {/if}
 {:else}
   {#if S.mode === 'prompt'}
     <OverviewStats prompt />
@@ -112,7 +173,8 @@
   thead th.nosort, thead th.ns { cursor: default; }
   th.num, td.num { text-align: right; }
   .ar { color: var(--accent); }
-  tbody tr.prow { cursor: pointer; }
+  tbody tr.prow { cursor: pointer; content-visibility: auto; contain-intrinsic-size: auto 32px; }
+  .more-sentinel { height: 1px; pointer-events: none; }
   tbody tr.prow:hover { background: var(--rowhover); }
   tr.hit { background: var(--hit); }
   tr.hit:hover { background: var(--hit-h); }

@@ -4,7 +4,7 @@
   import { S } from './lib/store.svelte.js'
   import { configure, ensureEngine, ensureMeta } from './lib/db.js'
   import { applyTheme, setLang } from './lib/ui.js'
-  import { ccLabel } from './lib/bgp.js'
+  import { ccLabel, classifyQuery } from './lib/bgp.js'
   import { applyRoute, hardCloseDetail, clearDetail, isNotFoundPath } from './lib/queries.js'
   import { t } from './lib/i18n.js'
   import { brand, features } from './lib/site.js'
@@ -81,6 +81,32 @@
     return t('page_title')
   }
 
+  // 首帧同步恢复详情栏宽度并预判详情落地页，避免非 SSR 详情页(如 /1.1.1.0/24)在 .boot -> 表格 -> 抽屉展开间发生大幅 CLS。
+  try {
+    const dw = parseFloat(localStorage.getItem('ipc-detail-w'))
+    if (dw) S.detailW = Math.min(72, Math.max(38, dw))
+  } catch { /* ignore */ }
+  const safeDecode = s => { try { return decodeURIComponent(s) } catch { return s } }
+  const initQp = new URLSearchParams(location.search)
+  const initPath = safeDecode(location.pathname).replace(/^\/+/, '').replace(/\/+$/, '')
+  const initWhois = features.whoisView && (/^\/whois(\/|$)/.test(location.pathname) || (location.pathname === '/' && !initQp.has('q')) || initPath === 'probe')
+  const initTrace = !initWhois && features.routeTrace && /^\/trace(\/|$)/.test(location.pathname)
+  const initNotFound = !initWhois && !initTrace && isNotFoundPath()
+  const initProbe = (!initWhois && !initTrace && !initNotFound && initPath) ? classifyQuery(initPath) : null
+  const initIsDetail = !initWhois && !initTrace && !initNotFound && (
+    initPath.startsWith('dns/')
+    || initProbe?.kind === 'asn'
+    || ((initProbe?.kind === 'ipv4' || initProbe?.kind === 'ipv6') && initProbe.isCidr)
+  )
+  if (!initWhois && !initTrace && !initNotFound) {
+    if (initPath.startsWith('asset/')) S.filters.ip = safeDecode(initPath.slice(6))
+    else if (initPath.startsWith('dns/')) S.filters.ip = initPath.slice(4)
+    else if (initProbe && (initProbe.kind === 'asn' || initProbe.kind === 'ipv4' || initProbe.kind === 'ipv6')) S.filters.ip = initPath
+    else if (initQp.get('q') != null) S.filters.ip = initQp.get('q')
+  }
+  let routeBooting = $state(!initWhois && !initTrace && !initNotFound)
+  let reserveDetail = $state(initIsDetail)
+
   // 在 SPA 接管前保存详情页的 SSR 文案。校验 canonical，避免离线时复用其它 URL 的缓存壳。
   const description = document.querySelector('meta[name="description"]')
   const canonical = document.querySelector('link[rel="canonical"]')
@@ -145,7 +171,7 @@
       return
     }
     if (S.fatal) return landing ? keepSnapshot() : dropSeo()
-    if (S.loading || !viewReady) return
+    if (S.loading || routeBooting || !viewReady) return
     if (landing) {
       const detail = landing.path.startsWith('/asset/') ? S.asset : S.asnView
       if (!detail || detail.loading) return
@@ -169,25 +195,24 @@
     S.showIxRs = localStorage.getItem('ipc-show-ix-rs') === '1'
     S.advWhois = localStorage.getItem('ipc-adv-whois') === '1'   // 「高级搜索」记忆态
     S.probePinned = localStorage.getItem('ipc-probe-pinned') !== '0'   // 首页探测卡片默认显示(记忆态, 默认开)
-    const qp = new URLSearchParams(location.search)
+    const qp = initQp
     setLang(qp.get('lang') || localStorage.getItem('ipc-lang')
       || ((navigator.language || 'zh').toLowerCase().startsWith('zh') ? 'zh' : 'en'))
-    const dw = parseFloat(localStorage.getItem('ipc-detail-w')); if (dw) S.detailW = Math.min(72, Math.max(38, dw))
 
-    // peeras 首页(/, 无 ?q)与 /whois 深链 = WHOIS 视图: 不依赖引擎/meta, 立刻**同步**解析并渲染终态。
+    // peeras 首页(/, 无 ?q)与 /whois、/probe 深链 = WHOIS 视图: 不依赖引擎/meta, 立刻**同步**解析并渲染终态。
     // 关键: 不能只切 view 而把目标留到下面 await 之后再解析 —— 否则首帧落在 WHOIS 首页(地球/立体字可见),
     // 等 meta 拉完才 applyRoute 出详情, 会从首页"动画收起"到详情。这里同步 applyRoute, 让首帧直接就是详情/首页终态。
-    const whoisLanding = features.whoisView && (/^\/whois(\/|$)/.test(location.pathname) || (location.pathname === '/' && !qp.has('q')))
+    const whoisLanding = initWhois
     if (whoisLanding) { ensureView('WhoisView'); S.view = 'whois'; S.loading = false; applyRoute({ initial: true }) }
 
     // /trace 同理: 全球路由跟踪是纯前端可视化(globalping MTR), 不依赖引擎/meta。直接深开 /trace 时
     // 也立刻**同步**切到 trace 视图渲染, 否则首帧会落在「路由分析·正在加载查询引擎」boot 闪屏;
     // 引擎随后在下面空闲时静默后台预载(与首页一致)。
-    const traceLanding = !whoisLanding && features.routeTrace && /^\/trace(\/|$)/.test(location.pathname)
+    const traceLanding = initTrace
     if (traceLanding) { ensureView('RouteTraceView'); S.view = 'trace'; S.loading = false; applyRoute({ initial: true }) }
 
     // 404 同理: 未定义的 URL 不依赖引擎/meta, 立刻同步渲染 NotFound, 不闪「路由分析·加载引擎」boot。
-    const notFoundLanding = !whoisLanding && !traceLanding && isNotFoundPath()
+    const notFoundLanding = initNotFound
     if (notFoundLanding) { ensureView('NotFound'); S.loading = false; applyRoute({ initial: true }) }
 
     // 选定数据宿主: 直连 CN 时同源，经过 Cloudflare 时走 data.peer.as。
@@ -211,7 +236,10 @@
 
     // 解析当前 URL 渲染。WHOIS 落地页上面已同步解析完, 这里只处理路由分析分支(先 await ensureEngine():
     // 34MB DuckDB + 全量 ASN 名按需懒加载, 期间保持 loading 转圈)。前进/后退经 popstate 重渲染(PJAX)。
-    if (!whoisLanding && !traceLanding && !notFoundLanding) applyRoute({ initial: true })
+    if (!whoisLanding && !traceLanding && !notFoundLanding) {
+      try { await applyRoute({ initial: true }) }
+      finally { routeBooting = false; reserveDetail = false }
+    }
 
     // 落地在 WHOIS 首页 / trace 视图时, 不在首屏关键路径上拉 34MB DuckDB 引擎:
     // 等首屏绘制与交互窗口稳定后(1.8s + requestIdleCallback), 再静默后台预载(ensureEngine 幂等),
@@ -267,7 +295,7 @@
       <div class="content">
         {#if S.fatal}
           <div class="fatal"><b>×</b> {S.fatal}</div>
-        {:else if S.loading}
+        {:else if S.loading || routeBooting}
           <div class="boot"><Fa icon={iSpinner} spin /> <span>{S.msg || t('loading')}</span></div>
         {:else if S.mode === 'ixp'}
           {#if views.IxpView}
@@ -295,7 +323,7 @@
         {/if}
       </div>
     </main>
-    <InsightDrawer />
+    <InsightDrawer reserve={reserveDetail} />
   {/if}
 </div>
 {/if}

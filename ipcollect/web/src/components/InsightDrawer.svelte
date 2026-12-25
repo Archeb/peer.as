@@ -3,7 +3,7 @@
   import { S } from '../lib/store.svelte.js'
   import { t } from '../lib/i18n.js'
   import { closeInsight, hardCloseDetail, navBack, navForward, navCanBack, navCanFwd } from '../lib/queries.js'
-  import { iClose, iArrowL, iArrowR } from '../lib/icons.js'
+  import { iClose, iArrowL, iArrowR, iSpinner } from '../lib/icons.js'
 
   // floating: 浮窗模式(trace 视图复用本组件展示 insight) —— 不再是右侧贴边面板, 而是可拖动/缩放的浮岛。
   // onclose: 浮窗关闭回调(由调用方清详情态)。docked(默认)模式一切照旧, 路由分析视图不受影响。
@@ -11,7 +11,7 @@
   import DetailNav from './DetailNav.svelte'
   import DetailBody from './DetailBody.svelte'
 
-  let { floating = false, onclose = null } = $props()
+  let { floating = false, reserve = false, onclose = null } = $props()
   let canBack = $derived(navCanBack())
   let canFwd = $derived(navCanFwd())
 
@@ -107,6 +107,12 @@
       </div>
     </aside>
   {/if}
+{:else if reserve && !floating && !S.fatal}
+  <!-- 详情落地页(如 /1.1.1.0/24)首帧预留右侧抽屉槽位，避免主区从 100% 突缩为 58% 导致大面积 CLS -->
+  <aside class="detail open reserve" style:flex-basis="{S.detailW}%" style:width="{S.detailW}%" aria-hidden="true">
+    <div class="dragbar"></div>
+    <div class="dbody rload"><Fa icon={iSpinner} spin /></div>
+  </aside>
 {/if}
 
 <style>
@@ -140,6 +146,8 @@
   .dragbar { flex: 0 0 6px; cursor: col-resize; background: var(--line); transition: background .12s; }
   .dragbar:hover, .dragbar:active { background: var(--accent); }
   .dbody { flex: 1; min-width: 0; overflow: auto; padding: 14px 22px 40px; position: relative; }
+  .dbody.rload { display: flex; align-items: center; justify-content: center; color: var(--muted); }
+  .dbody.rload :global(svg) { color: var(--accent); }
   /* 右上浮岛: 随滚动悬浮(sticky)、右浮(float)让标题在其左侧环绕不被遮挡 */
   .dfloat { position: sticky; top: 6px; float: right; z-index: 6; display: inline-flex; align-items: center; gap: 8px; margin: 0 0 4px 12px; }
   .island {
@@ -160,6 +168,7 @@
     .fgrip { display: none; }
     .dbody.floatbody { padding: 8px 18px 84px; }
     .detail { position: fixed; inset: 0; width: 100% !important; flex-basis: 100% !important; z-index: 40; }
+    .detail.reserve { display: none; }
     .dragbar { display: none; }
     /* 底部留白, 防止被底部居中的分区导航遮挡 */
     .dbody { padding-bottom: 76px; }
