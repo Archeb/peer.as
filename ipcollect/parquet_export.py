@@ -6,7 +6,7 @@
   pathsearch{,_v6}/ 全表一行/前缀(加权 paths_blob+origin_asn+cc), 按 origin_asn 排序(不选国家时全局搜索)。
   geo{,_v6}/<cc>/   国家 working-set: 每 (pid,cc,city) 一行 + segs(本段范围) + paths_blob + prefix。
   meta.json         version + files(含 _v6) + counts + dfz_ref{,_v6} + countries + country_names(country_dim) +
-                    cities + asn_names/ops + asn org(asn_dim) + site_base。
+                    has_cities_file + asn_names/ops + asn org(asn_dim) + site_base(城市清单另出 cities.json)。
 另: data/seo/*.json(边缘 SSR 紧凑数据) + ssg.generate 产出 sitemap 索引 + robots(落地页由 _worker.js 同壳 SSR)。
 
 **v4/v6 类型**: v4 的 ip_start/ip_end/segs 导成 **BIGINT**(前端按 number 处理, 行为不变);
@@ -854,6 +854,7 @@ def export(cfg: dict, con, out_dir: str = "dist") -> dict:
         {"files": files, "n": n_prefix_total, "p": n_paths_total, "ts": now},
         sort_keys=True, default=str).encode()).hexdigest()[:12]
 
+    has_cities_file = bool(cities)
     counts = {"prefixes": fam_results.get(4, {}).get("n_prefix", 0),
               "prefixes_v6": fam_results.get(6, {}).get("n_prefix", 0),
               "paths": fam_results.get(4, {}).get("n_paths", 0),
@@ -904,7 +905,8 @@ def export(cfg: dict, con, out_dir: str = "dist") -> dict:
         "countries": countries,
         "country_names": country_names,
         "country_names_en": country_names_en,
-        "cities": cities,
+        # 城市清单体积占比近 80%, 拆出到独立可长缓存的 cities.json(带 ?v= 版本按需懒加载); 无地理(dn42)时为 False。
+        "has_cities_file": has_cities_file,
         # dn42: 按 person 导航(取代国家/地区)。persons=[{id,name,asns,n_prefix}]; asn_person={asn:pid}。peeras 为空。
         "persons": persons_meta,
         "asn_person": asn_person_meta,
@@ -915,7 +917,14 @@ def export(cfg: dict, con, out_dir: str = "dist") -> dict:
         "asn_ops": {str(a): v["op"] for a, v in bgp.ASN_REGISTRY.items() if v.get("op")},
     }
     data.mkdir(parents=True, exist_ok=True)
-    (data / "meta.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+    if has_cities_file:
+        (data / "cities.json").write_text(
+            json.dumps(cities, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        util.log(f"  cities.json: {len(cities)} 国 / {sum(len(v) for v in cities.values())} 城市")
+    else:
+        (data / "cities.json").unlink(missing_ok=True)
+    (data / "meta.json").write_text(
+        json.dumps(meta, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
 
     # ── SEO 边缘 SSR 用紧凑数据集(dist/data/seo/*.json) ────────────────────────────────
     # CF Pages Function(_worker.js)在边缘渲染 ASN/AS-SET/入口落地页给爬虫看; Function 读不了 parquet,
