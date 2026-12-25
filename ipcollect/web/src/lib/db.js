@@ -250,6 +250,21 @@ export function ensureMeta() {
   return _metaPromise
 }
 
+// 城市字典惰性加载: 新数据从 meta.json 拆分到 /cities.json?v= (节省 ~770KB no-cache 首屏载荷),
+// 旧数据仍内联在 S.meta.cities。幂等去重; 失败或无地理站点(dn42)返回 {} 不抛错。
+let _citiesPromise = null
+export function ensureCities() {
+  if (S.cities) return Promise.resolve(S.cities)
+  if (S.meta?.cities) { S.cities = S.meta.cities; return Promise.resolve(S.cities) }
+  if (!S.meta?.has_cities_file) return Promise.resolve({})
+  if (!_citiesPromise) {
+    _citiesPromise = getData(`/cities.json${dv()}`)
+      .then(d => { S.cities = d || {}; return S.cities })
+      .catch(() => { _citiesPromise = null; return {} })
+  }
+  return _citiesPromise
+}
+
 // 惰性初始化「路由分析」引擎: DuckDB-WASM(34MB+) + 全量 ASN 名(~1MB)/org 表。
 // **WHOIS 视图不需要引擎**(纯 RDAP/网络), 故直开 /whois 不加载; 切到路由分析(或路由 URL)时才调。
 // 幂等: 缓存 promise, 只跑一次; 成功置 S.ready, 失败置 S.fatal 并重置(允许后续重试)。

@@ -3,6 +3,7 @@
 // 写入方始终替换引用而非原地修改; 其余交互字段保留 $state 深层响应。
 class Store {
   meta = $state.raw(null)
+  cities = $state.raw(null)            // 国家 -> 城市列表(新数据按需拉 /cities.json?v=, 旧数据回退 meta.cities)
   asnNames = $state.raw({})            // 全量 ASN -> 名(APNIC autnums + 注册表覆盖); 开机 fetch asnames.json
   asnOrg = $state.raw({})              // ASN -> organization(GeoLite2-ASN); 开机后台 fetch asnorg.json
   showIxRs = $state(false)             // 全局路由图开关，App.onMount 恢复浏览器偏好

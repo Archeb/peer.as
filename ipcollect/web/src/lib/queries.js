@@ -7,7 +7,7 @@ import { q, rpList, pathsFileFor, pathsearchFilesForOrigin, pathsearchFilesForOr
   assetSetFiles, assetSetFilesForKey, assetMemberFilesForKey, assetMemberOfFilesForKey, asnNeighFilesForAsn,
   peeringdbFiles, peeringdbNetFilesForAsn, peeringdbNetixlanFilesForAsn, peeringdbNetixlanFilesForIx,
   peeringdbNetfacFilesForAsn, peeringdbIxFilesForIx, peeringdbIxlanFilesForIx, peeringdbIxfacFilesForIx,
-  ensureEngine } from './db.js'
+  ensureEngine, ensureCities } from './db.js'
 import { resolveDns } from './dns.js'
 import { features } from './site.js'
 import { progressBegin, progressSet, progressFinish } from './progress.js'
@@ -170,7 +170,10 @@ export async function runSearch(keepPage = false, { forceOpenAsn = false } = {})
     if (!geoFiles.length) { S.rows = []; S.mode = 'country'; S.msg = t('no_data_cc'); return }
     fromExpr = rpList(geoFiles)
     cols = `pid, prefix, city, province, plen, origin_asn,${statSel}${moasCol} n_paths, segs, best_path`
-    if (city && S.meta?.cities?.[cc]) w.push(`city = ${sqlStr(city)}`)
+    if (city) {
+      const cities = S.cities || S.meta?.cities || await ensureCities()
+      if (cities?.[cc]) w.push(`city = ${sqlStr(city)}`)
+    }
   } else {
     if (!hasPath && !originAsns) { S.rows = []; S.mode = 'prompt'; S.msg = ''; return }
     isGlobal = true
