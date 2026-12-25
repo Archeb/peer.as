@@ -24,12 +24,7 @@ const CDN_DIST = [
   `https://unpkg.com/@duckdb/duckdb-wasm@${DUCKDB_VER}/dist`,
 ]
 
-// 数据宿主在「运行时」按域名/地区选定(见 configure)。**默认全部走同源**(peer.as 自己的 /data;已弃用 R2,
-// 因为前端实际是整片下载、不靠 Range,R2 只徒增被刷爆的 egress 账单风险)。
-// - 同源 = 默认: 海外走 CF Pages 的 /data; GeoDNS 把境内 peer.as 解到 CN 机器时, 同源即 CN 机器(快)。
-// - cn.peer.as 直连 = 全部同源相对(数据 /data)。
-// - 境内但 GeoDNS 没生效(拿到 CF IP): /cdn-cgi/trace=CN 时把数据切到 cn.peer.as(带回退同源)。
-// wasm/worker 由构建打包(详见顶部与 wasmSrcs): worker/JS API 始终同源; wasm 同源优先, CF 节点回退 CDN。
+// 数据宿主只跟随实际入口，GeoDNS 暂停时不主动连接 CN 镜像。
 const SAME = new URL('./data', document.baseURI).href.replace(/\/$/, '')       // 同源 /data
 const CN_ORIGIN = (import.meta.env.VITE_CN_BASE || 'https://cn.peer.as').replace(/\/$/, '')
 let CN_HOST = 'cn.peer.as'; try { CN_HOST = new URL(CN_ORIGIN).hostname } catch { /* 默认 cn.peer.as */ }
@@ -38,34 +33,26 @@ let CN_HOST = 'cn.peer.as'; try { CN_HOST = new URL(CN_ORIGIN).hostname } catch 
 // dn42 等无 cn 镜像的站仍走同源 /data(其前端项目自带数据)。
 const OVERSEAS = (import.meta.env.VITE_DATA_BASE || 'https://data.peer.as/data').replace(/\/$/, '')
 
-// 运行时选定(默认同源); configure() 据域名/geo 改写。
 export let DATA = SAME             // parquet/json 基址。ES module 活绑定: 重新赋值后各处即时生效。
 export let edge = 'cf'             // 'cf' | 'cn', 仅诊断用。
 
-// 把打包出的 wasm/worker 资产展开成「按序尝试」的候选(cachedBlobURL 逐个 fetch, 首个成功即止):
-// 1) 数据切 CN 镜像时, 同一 hash 资产在 CN 镜像也有(随 dist rsync) -> 优先 CN 优化线;
-// 2) 同源;3) 外部 CDN(官方原名, cdnName 形如 `duckdb-eh.wasm`)兜底。
-// **关键**: CF Pages 对缺失路径回 SPA 200 + index.html(非 404), 故 CF 上被排除的大 wasm 同源会拿到 HTML ——
-// 不能把同源 wasm 列进 CF 路径的候选(否则假阳)。sameOriginMissing=true(wasm 且 edge='cf')时跳过同源直接 CDN;
-// worker(CF 上存在)/CN 路径仍同源优先。cachedBlobURL 另有「拒绝 HTML 响应」双保险兜底。
+// CF 路径的大 wasm 保持走 CDN，直连 CN 和本地优先同源。
 function wasmSrcs(assetUrl, cdnName, sameOriginMissing) {
   const abs = new URL(assetUrl, document.baseURI)
   const cdn = CDN_DIST.map(d => `${d}/${cdnName}`)
-  if (DATA.startsWith(CN_ORIGIN)) return [`${CN_ORIGIN}${abs.pathname}`, abs.href, ...cdn]  // 切 CN 镜像: 都有
   if (sameOriginMissing && edge === 'cf') return cdn   // CF Pages 上大 wasm 不存在 -> 直接 CDN
   return [abs.href, ...cdn]                             // CN VPS/本地同源有; worker 任何路径同源有
 }
 
 let db = null, conn = null
 
-// 带超时的 fetch(超时即 abort; 用于 geo 探测/健康检查, 不拖慢启动)。
-async function fetchT(url, opts = {}, ms = 2000) {
-  const ac = new AbortController(); const t = setTimeout(() => ac.abort(), ms)
-  try { return await fetch(url, { ...opts, signal: ac.signal }) } finally { clearTimeout(t) }
+// 首页探测可能抢在 App 启动完成前调用 ensureMeta，共用同一次入口判定。
+let entryPromise
+export function configure() {
+  return entryPromise ??= selectEntry()
 }
 
-// 启动时调用一次: 选定数据宿主(wasm/worker 已打包同源, 见 wasmSrcs)。
-export async function configure() {
+async function selectEntry() {
   DATA = OVERSEAS; edge = 'cf'   // 默认(海外 CF): 走独立数据项目 data.peer.as
   // Vite dev server 可能通过 0.0.0.0 暴露后用 LAN IP / 临时域名访问, 这些 host 不会命中
   // localhost 分支, 也没有真实 /cdn-cgi/trace。开发态始终用 web/public/data(本 worktree 的 dist/data symlink)。
@@ -82,40 +69,22 @@ export async function configure() {
     DATA = SAME; edge = 'cn'
     return edge
   }
-  // 2) 否则: 探 /cdn-cgi/trace。CF 与本机(CN Caddy)都返回 200 + loc=XX; 本机额外带 `edge=cn` 标记
-  //    (real CF 永不返回此字段)。据此区分"GeoDNS 把 peer.as 解到本机"与"CF 上的境内用户", 不再依赖 404。
-  let loc = null, selfCN = false, reached = false
+  // 只有直连 Caddy 才带 edge=cn。Cloudflare 的 loc 只表示访客位置。
+  const ac = new AbortController()
+  const timer = setTimeout(() => ac.abort(), 1200)
   try {
-    const r = await fetchT('/cdn-cgi/trace', { cache: 'no-store' }, 1200)
-    if (r.ok) {
-      const txt = await r.text()
-      reached = true
-      loc = (/(?:^|\n)loc=([A-Z]{2})/.exec(txt) || [])[1]
-      selfCN = /(?:^|\r?\n)edge=cn(?:\r?\n|$)/.test(txt)
+    const r = await fetch('/cdn-cgi/trace', { cache: 'no-store', signal: ac.signal })
+    if (r.ok && /(?:^|\r?\n)edge=cn(?:\r?\n|$)/.test(await r.text())) {
+      DATA = SAME
+      edge = 'cn'
     }
-    // r 非 200(404 等): reached 保持 false -> 走默认 OVERSEAS(见下)。
-  } catch { /* 网络错误: 含糊, 不强判, 保持 CF 默认 */ }
-  if (selfCN) {
-    // 同源即本机 CN Caddy(GeoDNS 把 peer.as 解到本机): 数据 /data 同源, edge=cn 显示「中国优化服务器」赞助提示。
-    DATA = SAME; edge = 'cn'
-  } else if (reached && loc === 'CN') {      // real CF Pages 且身处境内(GeoDNS 没生效, 拿到 CF IP)
-    try {                                    // 健康探测 CN 机器: 通了才切数据, 失败保持 data.peer.as 海外源。
-      const r = await fetchT(`${CN_ORIGIN}/data/meta.json`, { cache: 'no-store' }, 2000)
-      if (r.ok) { DATA = `${CN_ORIGIN}/data`; edge = 'cn' }   // wasm 随之优先走 CN 镜像(wasmSrcs)
-    } catch { /* CN 机器不可达 -> 保持 data.peer.as(默认) */ }
-  }
-  // else: 海外 CF(loc!=CN), 或 trace 404/网络错误 -> data.peer.as(默认 OVERSEAS), edge='cf'
+  } catch { /* 无法确认入口时使用 data.peer.as */ }
+  finally { clearTimeout(timer) }
   return edge
 }
 
-// 中国优化转发基址(给 DoH / WHOIS 这两个境内连通性差的外部依赖用)。复用数据宿主判定:
-// 数据落在哪台 CN 机器, 就用同机的 /dns-query、/whois 中转(Caddy 反代 cloudflare-dns.com / whois worker)。
-//   - DATA 已切 cn.peer.as 镜像(境内 CF 用户, GeoDNS 没生效)        -> CN_ORIGIN(跨域到 cn.peer.as)
-//   - edge=cn 且当前在 *.peer.as(直连 cn.peer.as, 或 GeoDNS 把 peer.as 解到 CN 机器)
-//     —— 同源即 CN 机器, peer.as/cn.peer.as 共用同一份 Caddy (site) 含这两个端点 -> ''(同源相对)
-//   - 海外 CF / 本地 serve(edge=cn 但 host 非 *.peer.as, serve 无这两个端点)    -> null(前端直连外部源)
+// 仅在直连 CN 时使用同源 DoH 和 WHOIS 代理。
 export function cnProxyBase() {
-  if (DATA.startsWith(CN_ORIGIN)) return CN_ORIGIN
   if (edge === 'cn' && typeof location !== 'undefined' && /(^|\.)peer\.as$/.test(location.hostname)) return ''
   return null
 }
@@ -268,7 +237,7 @@ let _metaPromise = null
 export function ensureMeta() {
   if (S.meta) return Promise.resolve(S.meta)
   if (!_metaPromise) {
-    _metaPromise = getData('/meta.json', { cache: 'no-cache' })
+    _metaPromise = configure().then(() => getData('/meta.json', { cache: 'no-cache' }))
       .then(m => { S.meta = m; return m })
       .catch(e => { _metaPromise = null; throw e })
   }
@@ -320,7 +289,7 @@ async function tuneSession() {
 }
 
 // read_parquet 会 autoload **parquet 扩展**(~3MB)。默认从 extensions.duckdb.org 跨境拉, 首查卡 ~2s。
-// 自托管: 把扩展仓库指到同源(海外 CF / 本地 / CN 直连)或 CN 镜像(数据切 CN 时), 启动即预装+加载、首查不卡。
+// 自托管: 把扩展仓库指到同源, 启动即预装+加载、首查不卡。
 // 引擎按 `${repo}/<引擎版本>/wasm_<variant>/parquet.duckdb_extension.wasm` 取(版本由引擎自填);
 // 文件 vendor 在 dist/duckdb-ext/(见 scripts/vendor-duckdb-ext.sh)。**带回退**: 自托管源**确实**不可用(缺文件/被
 // CF 当 SPA 回 200 HTML)时, RESET 回退官方 extensions.duckdb.org(退化成默认行为, 不炸)。
@@ -329,9 +298,7 @@ async function tuneSession() {
 // 一抛错就无条件 RESET 回官方源, 于是随后 read_parquet 的 autoload 跨境拉扩展 —— 这正是「自托管失效又跨境」的回归。
 // 现在: **只有探测确认自托管扩展真的坏了(取不到 wasm magic)才 RESET**; 否则保留自托管仓库, autoload 仍走自托管。
 async function setupExtensions(variant) {
-  const repo = DATA.startsWith(CN_ORIGIN)
-    ? `${CN_ORIGIN}/duckdb-ext`
-    : new URL('./duckdb-ext', document.baseURI).href.replace(/\/$/, '')
+  const repo = new URL('./duckdb-ext', document.baseURI).href.replace(/\/$/, '')
   try {
     await conn.query(`SET custom_extension_repository='${repo}'`)
     await conn.query(`SET autoinstall_extension_repository='${repo}'`)

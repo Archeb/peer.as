@@ -156,7 +156,7 @@
     const notFoundLanding = !whoisLanding && !traceLanding && isNotFoundPath()
     if (notFoundLanding) { S.loading = false; applyRoute({ initial: true }) }
 
-    // 选定数据宿主: CN 用户(/cdn-cgi/trace loc=CN)且 VPS 健康 -> cn.peer.as, 否则同源 CF。
+    // 选定数据宿主: 直连 CN 时同源，经过 Cloudflare 时走 data.peer.as。
     // wasm 同源打包(CN 完整自托管); CF 节点超 25MiB 的 wasm 回退外部 CDN(见 db.js wasmSrcs)。
     // edge 存入 store, 供空状态显示「正在使用中国优化服务器」赞助提示。
     S.edge = await configure()
