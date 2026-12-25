@@ -447,8 +447,9 @@ function rowsToObjects(res) {
   })
 }
 
-// 跑 SQL, 返回普通对象数组 (顶层 BigInt -> Number)
-export async function q(sql) {
+// 跑 SQL, 返回普通对象数组 (顶层 BigInt -> Number)。可选 isStale() 为真时跳过入队, 避免过期查询堵塞单线程 worker。
+export async function q(sql, isStale) {
+  if (isStale?.()) return []
   const urls = db ? extractParquetUrls(sql) : []
   if (!urls.length || urls.length > PQ_PREFETCH_MAX_FILES) {
     return rowsToObjects(await conn.query(sql))
@@ -461,6 +462,7 @@ export async function q(sql) {
       acquired.push(e)
       map.set(u, e.vname)
     }))
+    if (isStale?.()) return []
     const rewritten = sql.replace(PQ_LIST_RE, m =>
       m.replace(PQ_URL_RE, (_, u) => map.has(u) ? `'${map.get(u)}'` : `'${u}'`)
     )
