@@ -109,7 +109,6 @@ export const STRINGS = {
     // ── 首页「你的接入」自助探测卡片 ──
     sp_title: '你的接入',
     sp_probing: '正在探测…', sp_v4none: '未探测到 IPv4 出口', sp_v6none: '未探测到 IPv6 出口',
-    sp_lookup: '查看 ASN 和地理位置',
     sp_default: '默认', sp_analyzing: '分析路由中…', sp_nocover: '库内无前缀覆盖',
     sp_prefix: '前缀', sp_origin: 'Origin AS', sp_upstream: '观测上游', sp_upstream_hint: '路径中 origin 的前一跳（按经过路径数排序）',
     sp_holder: 'IP 归属', ip_holder: 'IP 归属',
@@ -261,7 +260,6 @@ export const STRINGS = {
     // ── Home "Your connection" self-probe card ──
     sp_title: 'Your connection',
     sp_probing: 'Probing…', sp_v4none: 'No IPv4 egress detected', sp_v6none: 'No IPv6 egress detected',
-    sp_lookup: 'Show ASN and location',
     sp_default: 'default', sp_analyzing: 'Analyzing route…', sp_nocover: 'No covering prefix in dataset',
     sp_prefix: 'Prefix', sp_origin: 'Origin AS', sp_upstream: 'Observed upstream', sp_upstream_hint: 'Hop before origin in AS_PATH (ranked by path count)',
     sp_holder: 'IP holder', ip_holder: 'IP holder',

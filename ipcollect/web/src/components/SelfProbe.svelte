@@ -73,7 +73,7 @@
 
   // onSource(ip, source): 每个端点每看到一次出口 IP 就回调(带来源品牌名)。提到组件作用域,
   // 让首页最小探测与(点开后的)完整探测共用同一汇入口。
-  //  · 新 IP → 立即显示 IP，主动查询或展开后再补充路由信息;
+  //  · 新 IP → 立刻插卡 + 异步库内富集(prefix/ASN/geo)在原地补;
   //  · 已有该 IP → 只把来源累加进 sources(展开详情显示"来源 +N")。
   const onSource = (ip, src) => {                                // src = { name, host }
     const fi = ip.includes(':') ? 1 : 0
@@ -86,21 +86,13 @@
     }
     if (cur.length >= 4) return                                  // 每族最多 4 张(顶 + 露 3 角)
     const ei = cur.length
-    fams[fi].entries = [...cur, { ip, enriching: false, info: null, holder: '', sources: [src] }]
+    fams[fi].entries = [...cur, { ip, enriching: true, info: null, holder: '', sources: [src] }]
     reveal(fams[fi].fam + ':' + ip)                              // 排程入场动画(下一帧落入叠堆)
-    if (fullProbed) enrich(fams[fi].entries[ei])
-  }
-
-  // 单卡查询只查当前 IP，不触发完整出口探测。
-  async function enrich(entry) {
-    if (entry.enriching || entry.info) return
-    entry.enriching = true
-    try {
-      entry.info = await probeIp(entry.ip)
-      if (entry.info?.prefix) holderOrg(entry.info.prefix).then(h => { if (h) entry.holder = h }).catch(() => {})
-    } finally {
-      entry.enriching = false
-    }
+    probeIp(ip).then((info) => {
+      fams[fi].entries[ei].info = info; fams[fi].entries[ei].enriching = false
+      const px = info && info.prefix
+      if (px) holderOrg(px).then(h => { if (h) fams[fi].entries[ei].holder = h })
+    }).catch(() => { fams[fi].entries[ei].enriching = false })
   }
 
   // 首页最小探测: **只**打自有端点(同源 /cdn-cgi/trace 活跃出口 + ipv4.peer.as 的 v4 出口),
@@ -117,7 +109,6 @@
   async function runFullProbe() {
     if (fullProbed) return
     fullProbed = true
-    for (const family of fams) family.entries.forEach(enrich)
     probing = true
     const [r] = await Promise.all([probeEgressIps(onSource), probeStun(onSource)])
     probing = false                 // HTTP + STUN 全部结束
@@ -286,9 +277,7 @@
     </div>
     {#if e.enriching}
       <span class="sub muted">{t('sp_analyzing')}</span>
-    {:else if !e.info}
-      <button class="lk lookup" onclick={(ev) => { stop(ev); enrich(e) }}>{t('sp_lookup')}</button>
-    {:else if e.info.prefix == null}
+    {:else if !e.info || e.info.prefix == null}
       {#if e.info && e.info.origin_asn != null}
         <div class="kv">{@render asn(e.info)}</div>
       {:else}

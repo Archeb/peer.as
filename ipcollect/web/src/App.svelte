@@ -2,7 +2,7 @@
   import { onMount } from 'svelte'
   import Fa from 'svelte-fa'
   import { S } from './lib/store.svelte.js'
-  import { configure, ensureMeta } from './lib/db.js'
+  import { configure, ensureEngine, ensureMeta } from './lib/db.js'
   import { applyTheme, setLang } from './lib/ui.js'
   import { ccLabel } from './lib/bgp.js'
   import { applyRoute, hardCloseDetail, clearDetail, isNotFoundPath } from './lib/queries.js'
@@ -178,6 +178,13 @@
     // 解析当前 URL 渲染。WHOIS 落地页上面已同步解析完, 这里只处理路由分析分支(先 await ensureEngine():
     // 34MB DuckDB + 全量 ASN 名按需懒加载, 期间保持 loading 转圈)。前进/后退经 popstate 重渲染(PJAX)。
     if (!whoisLanding && !traceLanding && !notFoundLanding) applyRoute({ initial: true })
+
+    // 落地在 WHOIS 首页时, 引擎本不会加载。空闲时**静默后台预载**(ensureEngine 幂等), 这样之后切到「路由分析」无感秒开;
+    // 不阻塞首屏/RDAP, 也不影响 WHOIS 视图(其忽略 S.loading)。meta 缺失则跳过(路由本就不可用)。
+    if ((S.view === 'whois' || S.view === 'trace') && S.meta) {
+      const idle = window.requestIdleCallback || (cb => setTimeout(cb, 1500))
+      idle(() => ensureEngine().catch(() => {}))
+    }
   })
 </script>
 
