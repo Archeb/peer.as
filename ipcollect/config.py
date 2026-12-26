@@ -52,12 +52,15 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "geolite_repo": "P3TERX/GeoLite.mmdb",
     "geolite_city_asset": "GeoLite2-City.mmdb",
     "geolite_asn_asset": "GeoLite2-ASN.mmdb",
-    # 采集点(多源混合, 按名自动选布局: rrc*->RIPE RIS, route-views*->RouteViews):
-    #   rrc01(RIS, LINX 伦敦)  rrc06(RIS, NSPIXP 东京)  rrc03(RIS, AMS-IX 阿姆斯特丹, 大 peer 池)
-    #   route-views2(RouteViews, Oregon, ~100+ full-feed peer, 全球可见性主力)
-    # 弃用 rrc00(代表性不足)。兼容: 若缺 mrt_collectors 则回退单值 mrt_collector。
-    "mrt_collectors": ["rrc01", "rrc06", "rrc03", "route-views2"],
-    "mrt_collector": "rrc01",
+    # 采集点(多源混合, 按名自动选布局: rrc*->RIPE RIS, route-views* 及 <ixp>.<iata>->RouteViews):
+    #   rrc12(RIS, DE-CIX 法兰克福, 含 DE-CIX RS)  rrc03(RIS, AMS-IX 阿姆斯特丹, 含 AMS-IX RS)
+    #   rrc06(RIS, JPIX 东京, 含 JPIX RS)          route-views2(RouteViews, Oregon, 2h)
+    #   route-views.sg(RouteViews, 新加坡, 含 Equinix SG RS, 2h)
+    #   ix-br2.gru(RouteViews, 圣保罗, 含 IX.br 圣保罗 RS, 2h)
+    #   rrc19(RIS, 约翰内斯堡, 含 NAPAfrica RS)
+    # 兼容: 若缺 mrt_collectors 则回退单值 mrt_collector。
+    "mrt_collectors": ["rrc12", "rrc03", "rrc06", "route-views2", "route-views.sg", "ix-br2.gru", "rrc19"],
+    "mrt_collector": "rrc12",
     "mrt_base_url": "https://data.ris.ripe.net",
     # RouteViews 归档根(route-views* 采集点用; RIS 采集点用 mrt_base_url)。
     "routeviews_base_url": "https://archive.routeviews.org",

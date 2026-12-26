@@ -84,10 +84,10 @@ def _request_kwargs(name: Optional[str] = None, url: str = "") -> dict:
 
 
 def collector_source(name: str) -> str:
-    """按采集点名判定来源类型。"""
+    """按采集点名判定来源类型。RouteViews 含 route-views* 与 <ixp>.<iata>（如 ix-br2.gru）。"""
     if name == PRIVATE_COLLECTOR:
         return "private"
-    return "routeviews" if name.startswith("route-views") else "ris"
+    return "routeviews" if (name.startswith("route-views") or "." in name) else "ris"
 
 
 def collector_public_meta(name: str) -> dict:
@@ -108,7 +108,7 @@ def _latest_in_months(murl_for, file_re: str, months: list[str], where: str) -> 
 
 
 def latest_bview_url(cfg: dict, collector: Optional[str] = None) -> str:
-    coll = collector or cfg.get("mrt_collector") or (collectors(cfg) or ["rrc01"])[0]
+    coll = collector or cfg.get("mrt_collector") or (collectors(cfg) or ["rrc12"])[0]
 
     private = _private_source(coll)
     if private:
@@ -600,7 +600,7 @@ def ingest(
         store.set_meta(con, "mrt_file", mrt_file)
         tasks.append((coll, None, mrt_file))
     elif url is not None:                          # 显式单 URL -> 用首个 collector 标签
-        coll = (collectors(cfg)[:1] or ["rrc01"])[0]
+        coll = (collectors(cfg)[:1] or ["rrc12"])[0]
         tasks.append((coll, url, str(util.MRT_CACHE_DIR / f"{coll}-{os.path.basename(url)}")))
     elif cfg.get("mrt_layout") == "dn42":
         # dn42 GRC: 直接取 master4/6_latest.mrt.bz2(无月份目录, bz2)。family 决定取哪个文件。

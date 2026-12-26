@@ -18,17 +18,19 @@
   // 采集点: 新数据是对象 {name,src,snap_ts,ingest_ts}; 兼容旧数据(纯字符串)。
   let collectors = $derived((S.meta?.collectors || []).map(c =>
     typeof c === 'string'
-      ? { name: c, src: c.startsWith('route-views') ? 'routeviews' : 'ris', snap_ts: null, ingest_ts: null }
+      ? { name: c, src: (c.startsWith('route-views') || c.includes('.')) ? 'routeviews' : 'ris', snap_ts: null, ingest_ts: null }
       : c))
 
   const fmt = n => (n ?? null) === null ? '—' : Number(n).toLocaleString()
 
   // 已知采集点的物理位置(vantage point), 让 idle 区像观测台。未知则只显示来源类型。
   const LOC = {
-    rrc01: ['London', '伦敦'], rrc03: ['Amsterdam', '阿姆斯特丹'],
-    rrc06: ['Tokyo', '东京'], rrc00: ['Amsterdam', '阿姆斯特丹'],
+    rrc00: ['Amsterdam', '阿姆斯特丹'], rrc01: ['London', '伦敦'],
+    rrc03: ['Amsterdam', '阿姆斯特丹'], rrc06: ['Tokyo', '东京'],
+    rrc12: ['Frankfurt', '法兰克福'], rrc19: ['Johannesburg', '约翰内斯堡'],
     'route-views2': ['Oregon', '俄勒冈'], 'route-views3': ['San Jose', '圣何塞'],
-    'route-views4': ['Sydney', '悉尼'], 'route-views6': ['Eugene', '尤金'],
+    'route-views4': ['Oregon', '俄勒冈'], 'route-views6': ['Eugene', '尤金'],
+    'route-views.sg': ['Singapore', '新加坡'], 'ix-br2.gru': ['São Paulo', '圣保罗'],
   }
   const srcLabel = s => s === 'routeviews' ? 'RouteViews' : s === 'ris' ? 'RIPE RIS' : ''
   const locLabel = c => { const l = c.location || LOC[c.name]; return l ? (S.lang === 'zh' ? l[1] : l[0]) : '' }

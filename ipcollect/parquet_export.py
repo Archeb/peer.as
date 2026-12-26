@@ -41,10 +41,9 @@ def _subtract(s: int, e: int, holes: list) -> list[tuple]:
         out.append((cur, e))
     return out
 
-PATH_CAP = 128  # 每前缀导出的去重 AS_PATH 上限(按 n_peers DESC, path_len ASC 取头部)。
-                # 4 采集点(rrc01/06/03+route-views2)下 n_distinct_paths max≈94/mean≈69 -> 128 ship 全量且留头room。
-                # 注: 这是**会生效的截顶杠杆** —— 再加采集点冲破 128 时此处会静默丢尾, 届时要么提 cap 要么记 log。
-                # (24 旧值会截断 ~93% 前缀的路径列表/路由图/AS_PATH 搜索, 掩盖多采集点的路径多样性)。
+PATH_CAP = 192  # 每前缀导出的去重 AS_PATH 上限(按 n_peers DESC, path_len ASC 取头部)。
+                # 7 公开采集点(rrc12/03/06/19 + route-views2/route-views.sg/ix-br2.gru)下留足 headroom，
+                # 避免多区域扩容后静默截断主路径尾(RS 路径独立导出, 不受 PATH_CAP 截断)。
 FILE_SIZE = "16MB"
 # geo 按国家分目录写; 大国(US)单分片会逼近/越过 CF Pages 25MiB/文件硬限(FILE_SIZE_BYTES 只是近似,
 # 实测 16MB 目标 → 25.2MB 实际)。故 geo carve 用更小目标, 留足余量(目标 8MB → 实际 ~13-17MB)。

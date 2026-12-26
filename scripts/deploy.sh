@@ -2,8 +2,8 @@
 # scripts/deploy.sh — PEER.AS 唯一部署入口（cron / 手动 / 开发都走这里，结果完全一致）。
 # 用法: scripts/deploy.sh [--data|--data-light] [--no-build] [--cf-only|--cn-only]
 #   (无 flag)    build 前端 + 部署两端（复用现有 dist/data）   —— 改了前端后推送 / 只动前端
-#   --data       先 ingest --reset(4 个公开全表源 + 已配置私有源) + export-parquet —— daily refresh / 全重推
-#   --data-light 仅重灌高频源(route-views2 + 已配置的 AS4837 私有源) + export —— 增量轻刷新
+#   --data       先 ingest --reset(7 个公开全表源 + 已配置私有源) + export-parquet —— daily refresh / 全重推
+#   --data-light 仅重灌高频源(2h RouteViews 点 + 已配置的 AS4837 私有源) + export —— 增量轻刷新
 #   --no-build   跳过 npm build，用现有 web/dist（少用；纯重新部署现有 dist）
 #   --cf-only / --cn-only   只部署一端（默认 CF + CN 两端都部署）
 # 设计：数据(ingest+export)、前端(build)、部署(CF+CN) 三段；部署核心只实现这一份。
@@ -24,17 +24,17 @@ scripts/deploy.sh — PEER.AS 唯一部署入口（cron / 手动 / 开发都走�
 用法: scripts/deploy.sh [--data|--data-light] [--no-build] [--cf-only|--cn-only]
   (无 flag)    build 前端 + 部署两端（复用现有 dist/data）       改了前端后推送 / 只动前端
   --data       ingest --reset(全量) + export-parquet 重建数据，再 build + 部署   daily refresh / 全重推
-  --data-light 仅重灌 REFRESH_ONLY(默认 route-views2 + 已配置 AS4837 私有源) + export
+  --data-light 仅重灌 REFRESH_ONLY(默认 route-views2,route-views.sg,ix-br2.gru + 已配置 AS4837 私有源) + export
   --no-build   跳过 npm build，用现有 web/dist（纯重新部署现有 dist）
   --cf-only / --cn-only   只部署一端（默认 CF + CN 两端）
 EOF
 }
 
 WITH_DATA=0; WITH_DATA_LIGHT=0; DO_BUILD=1; TARGET=both
-# 增量轻刷新只重灌发布周期短的采集点；AS4837 URL 存在时自动随 route-views2 刷新。
+# 增量轻刷新只重灌发布周期短的采集点(RouteViews 2h 点)；AS4837 URL 存在时自动随其刷新。
 # 显式设置 REFRESH_ONLY 时完全尊重调用方，不自动追加。
 if [ -z "${REFRESH_ONLY+x}" ]; then
-  REFRESH_ONLY="route-views2"
+  REFRESH_ONLY="route-views2,route-views.sg,ix-br2.gru"
   [ -n "${IPC_MRT_AS4837_RIB_URL:-}" ] && REFRESH_ONLY="$REFRESH_ONLY,as4837-us"
 fi
 for a in "$@"; do case "$a" in
@@ -106,7 +106,7 @@ log "deploy 开始: site=$SITE host=$PRIMARY_HOST data=$WITH_DATA data_light=$WI
 if [ "$WITH_DATA" = 1 ]; then
   # 清缓存：旧 MRT(每版 ~350MB×2) + duck 溢出残留，否则日积月累撑爆硬盘。保留 cache/geo(GeoLite + 版本戳)。
   log "数据 1/2: 清缓存(mrt/duck_tmp; 保留 geo)"
-  rm -f  "$PROJ"/cache/mrt/*.gz "$PROJ"/cache/mrt/*.part "$PROJ"/cache/mrt/dl.log 2>/dev/null || true
+  rm -f  "$PROJ"/cache/mrt/*.gz "$PROJ"/cache/mrt/*.bz2 "$PROJ"/cache/mrt/*.etag "$PROJ"/cache/mrt/*.part "$PROJ"/cache/mrt/dl.log 2>/dev/null || true
   rm -rf "$PROJ"/cache/duck_tmp/* 2>/dev/null || true
   log "数据 2/2: ingest(MRT→DuckDB) ∥ rpki/irr/asset(下载→cache) 并行 → 互锁 → export-parquet"
   # 资源不重叠故可安全并行: ingest 写 DuckDB; 三个 import 只写 cache/ 文件(不碰 DuckDB)。

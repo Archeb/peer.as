@@ -8,7 +8,7 @@
 
 自研 CLI `ipc`（python 包 `ipcollect/`，用同目录 `.venv`）+ 纯静态 Web 看板 **PEER.AS（全球 BGP Insights）**。
 
-从 **4 个公开全表采集点**（RIPE RIS `rrc01`/`rrc06`/`rrc03` + RouteViews `route-views2`）
+从 **7 个公开全表采集点**（RIPE RIS `rrc12`/`rrc03`/`rrc06`/`rrc19` + RouteViews `route-views2`/`route-views.sg`/`ix-br2.gru`）
 及可选的 **AS4837 美国私有视角** MRT（IPv4+IPv6）静态分析回程 AS_PATH，
 **入库 = 全球全部 v4+v6 前缀**（不按 ASN/国家过滤），用 **DuckDB 工作库**去重，导出 **Parquet** 数据集，
 **浏览器用轻量 JS Worker 或 DuckDB-WASM 直查同一套静态 Parquet**（全 GET 整片下载、无 Range、无后端）。
@@ -79,7 +79,7 @@
 ## 数据维护命令
 
 ```bash
-./ipc ingest --reset            # 下载 4 个公开全表源 + 已配置私有源的最新 RIB，v4+v6 入 DuckDB
+./ipc ingest --reset            # 下载 7 个公开全表源 + 已配置私有源的最新 RIB，v4+v6 入 DuckDB
 ./ipc ingest --only route-views2 # 增量: 只重灌列出的采集点(其余 obs 保留, finalize 仍全量合并)。需先 --reset 打底
 ./ipc export-parquet --out dist # 工作库 -> dist/data/parquet + meta.json + SSG（约 3-5min）。主发布步骤
 ./ipc build                     # 只改前端时: npm run build + 拷 web/dist -> dist/（秒级, 不碰数据）
@@ -144,8 +144,8 @@ DuckDB-WASM、Cache Storage 大 wasm 缓存、parquet 扩展自托管、全 GET 
 `scripts/daily-refresh.sh`（fcron 薄封装）把参数**原样透传** deploy.sh（无参 = `--data` 全量）。**解耦后 `--data*` 只刷数据项目(data.peer.as)+CN /data，不动前端**；前端随代码改动单独 `deploy.sh`(无 flag) 部署。两条 peeras cron 行：
 
 - **全量** `40 0,8,16 * * *  …/daily-refresh.sh`（每 8h，对齐 RIPE RIS bview UTC 00/08/16 + 40min）。
-- **轻量** `40 2,4,6,10,12,14,18,20,22 * * *  …/daily-refresh.sh --data-light`（其余偶数点 +40min，每 2h 刷 route-views2，对齐 RouteViews 2h RIB）。
-  净效果：**route-views2 / 已配置 AS4837 视角 ≤2h 新鲜，RIS 视角 ≤8h**（采集点发布周期不同，时龄不齐是常态，见「数据维护命令」）。
+- **轻量** `40 2,4,6,10,12,14,18,20,22 * * *  …/daily-refresh.sh --data-light`（其余偶数点 +40min，每 2h 刷 RouteViews 2h 采集点 `route-views2`/`route-views.sg`/`ix-br2.gru`，对齐 RouteViews 2h RIB）。
+  净效果：**RouteViews 2h 点 / 已配置 AS4837 视角 ≤2h 新鲜，RIS 视角 ≤8h**（采集点发布周期不同，时龄不齐是常态，见「数据维护命令」）。
 
 `flock`(deploy.sh 内) 防并发：轻量若撞上未跑完的全量会自动跳过。日志按 full/light 分桶轮转。改 cron 用 `fcrontab -` stdin 灌入（直接 `fcrontab 文件` 在无 tty 下会段错误）。wrangler OAuth 过期会让 CF 步失败 → 重 `wrangler login`。
 > **传播**：`--data-light` 依赖主 checkout 已拉到含该 flag 的代码；首次 cron 触发时旧 `daily-refresh.sh` 会忽略参数跑全量，deploy.sh 自身 GitOps ff 更新工作树后，下一次轻量即生效（自愈）。
