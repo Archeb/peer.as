@@ -3,8 +3,8 @@
   import { tick } from 'svelte'
   import Fa from 'svelte-fa'
   import { iNet, iClose, iZoomIn, iZoomOut, iCopy, iDownload, iCheck } from '../lib/icons.js'
-  import { truncToTier1, asnName, isTier1 } from '../lib/bgp.js'
-  import { loadRouteServers, showAsn } from '../lib/queries.js'
+  import { truncToTier1, asnName, isTier1, flagSrc } from '../lib/bgp.js'
+  import { loadRouteServers, loadIxpList, openIxpBrowser, showAsn } from '../lib/queries.js'
   let { rec } = $props()
   const goKey = (e, asn) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); showAsn(asn) } }
 
@@ -103,6 +103,24 @@
   const EXPORT_PROPS = ['fill', 'stroke', 'stroke-width', 'stroke-dasharray', 'stroke-linecap', 'stroke-linejoin',
     'opacity', 'font-family', 'font-size', 'font-weight', 'text-anchor', 'dominant-baseline']
   const exportName = () => `peeras-${(rec?.prefix || 'graph').replace(/[^\w.]+/g, '_')}`
+  const flagDataCache = new Map()
+  async function inlineImageHref(url) {
+    if (!url || url.startsWith('data:')) return url
+    if (flagDataCache.has(url)) return flagDataCache.get(url)
+    try {
+      const res = await fetch(url)
+      if (!res.ok) return url
+      const blob = await res.blob()
+      const dataUrl = await new Promise((resolve, reject) => {
+        const fr = new FileReader()
+        fr.onload = () => resolve(String(fr.result || url))
+        fr.onerror = reject
+        fr.readAsDataURL(blob)
+      })
+      flagDataCache.set(url, dataUrl)
+      return dataUrl
+    } catch { return url }
+  }
   async function buildExportSvg() {
     // 先清掉 hover/选中, 确保导出的是干净全图(否则会把虚化/高亮态烤进去)
     hovered = null; selected = null
@@ -120,6 +138,13 @@
       for (const p of EXPORT_PROPS) { const v = cs.getPropertyValue(p); if (v && v !== 'normal') s += `${p}:${v};` }
       dst[i].setAttribute('style', s); dst[i].removeAttribute('class')
     }
+    const imgs = [...clone.querySelectorAll('image')]
+    await Promise.all(imgs.map(async img => {
+      const href = img.getAttribute('href') || img.getAttributeNS('http://www.w3.org/1999/xlink', 'href')
+      if (!href) return
+      const inlined = await inlineImageHref(href)
+      img.setAttribute('href', inlined)
+    }))
     return clone
   }
   async function exportStr() {
@@ -213,6 +238,27 @@
   function onBgClick(ev) { ev?.stopPropagation?.(); if (justPanned) return; selected = null }
 
   const NW = 120, NH = 34, COLG = 56, ROWG = 14, HEAD = 26
+  const RS_PX = 10, RS_FLAG_W = 14, RS_FLAG_H = 10.5, RS_FLAG_GAP = 6, RS_ROW_H = 21, RS_TOP = 26, RS_BOT = 6
+  let _mctx = null
+  function textW(str, font) {
+    if (typeof document !== 'undefined') {
+      if (!_mctx) _mctx = document.createElement('canvas').getContext('2d')
+      if (_mctx) { _mctx.font = font; return _mctx.measureText(str).width }
+    }
+    return str.length * 6.5
+  }
+  function openIx(ev, id) {
+    ev.stopPropagation()
+    if (justPanned || !id) return
+    full = false
+    openIxpBrowser(id)
+  }
+  function onIxKey(ev, id) {
+    if (ev.key === 'Enter' || ev.key === ' ') {
+      ev.preventDefault(); ev.stopPropagation()
+      if (id) { full = false; openIxpBrowser(id) }
+    }
+  }
   // 距离轴标签(语言感知): 横轴 = 到 origin 的 AS 跳数; 第 0 列就是 origin。
   const distLabel = d => d === 0 ? 'origin' : `${d}`
   // 图按 raw(含 prepend)的路径算距离: 没 prepend 时 asnsRaw 为空, 回退 clean。
@@ -235,9 +281,18 @@
     if (full && !g) closeFull()
     localStorage.setItem('ipc-show-ix-rs', S.showIxRs ? '1' : '0')
   }
+  let ixMeta = $derived.by(() => {
+    const m = new Map()
+    for (const r of (S.ixp?.rows || [])) {
+      if (r?.name && !m.has(r.name)) m.set(r.name, { id: r.ix_id, cc: r.country || '' })
+    }
+    return m
+  })
   // DetailBody keys this component by prefix. Keep fetched rows for repeated toggles.
   $effect(() => {
-    if (!enabled || feeds || failed) return
+    if (!enabled) return
+    if (S.meta?.has_peeringdb && !(S.ixp?.rows?.length) && !S.ixp?.loading) loadIxpList()
+    if (feeds || failed) return
     let cancelled = false
     loadRouteServers(rec.pid).then(rows => {
       if (!cancelled) feeds = rows
@@ -245,7 +300,7 @@
     return () => { cancelled = true }
   })
 
-  function compute(rec, rsPaths) {
+  function compute(rec, rsPaths, ixMap) {
     const v6 = rec.prefix?.includes(':')
     const tierPaths = (rec.paths || []).filter(p => p.asns?.some(a => isTier1(a, v6)))
     const raw = [...tierPaths, ...rsPaths]
@@ -395,23 +450,51 @@
     for (let d = 0; d <= maxD; d++) axis.push({ x: cx(d), label: distLabel(d) })
     // RS labels occupy free space beside their first AS, outside the hop model.
     const endpoints = []
+    const rsHeadW = RS_PX * 2 + textW('IX Route Servers', '600 11px monospace') + 6
     for (const start of starts.values()) {
-      const x = cx(start.d + 1), x1 = cx(start.d) + NW / 2
-      const height = 26 + 15 * start.sources.length
+      const byIx = new Map()
+      for (const r of start.sources) {
+        let entry = byIx.get(r.ix)
+        if (!entry) {
+          const meta = ixMap.get(r.ix)
+          const cc = meta?.cc || ''
+          entry = { ix: r.ix, id: meta?.id || null, cc, flag: cc ? flagSrc(cc) : '', details: [] }
+          byIx.set(r.ix, entry)
+        }
+        entry.details.push(`AS${r.asn} · ${r.collector}`)
+      }
+      const items = [...byIx.values()].map(it => ({
+        ...it,
+        tip: `${it.ix} (${[...new Set(it.details)].join(', ')})`,
+      }))
+      const maxRowW = items.reduce((mx, it) => {
+        const fw = it.flag ? (RS_FLAG_W + RS_FLAG_GAP) : 0
+        return Math.max(mx, RS_PX * 2 + fw + textW(it.ix, '500 11px system-ui, sans-serif') + 10)
+      }, rsHeadW)
+      const width = Math.ceil(Math.max(NW, maxRowW))
+      const left = cx(start.d + 1) - NW / 2
+      const right = left + width
+      const x1 = cx(start.d) + NW / 2
+      const height = RS_TOP + RS_ROW_H * items.length + RS_BOT
       let y = Y[start.asn]
-      const occupied = [...boxes, ...endpoints].filter(b => b.x === x).sort((a, b) => a.y - b.y)
+      const overlapsX = b => {
+        const bl = b.left != null ? b.left : (b.x - NW / 2)
+        const br = b.right != null ? b.right : (b.x + NW / 2)
+        return bl < right + 8 && br > left - 8
+      }
+      const occupied = [...boxes, ...endpoints].filter(overlapsX).sort((a, b) => a.y - b.y)
       for (const b of occupied) {
         const gap = ((b.height || NH) + height) / 2 + ROWG
         if (Math.abs(y - b.y) < gap) y = b.y + gap
       }
-      const line = bezier(x1, Y[start.asn], x - NW / 2, y)
-      endpoints.push({ ...start, x, y, height, line: line.d, x1, y1: Y[start.asn] })
-      W = Math.max(W, x + NW / 2 + pad)
+      const line = bezier(x1, Y[start.asn], left, y)
+      endpoints.push({ ...start, items, left, right, width, x: left + width / 2, y, height, line: line.d, x1, y1: Y[start.asn] })
+      W = Math.max(W, right + pad)
       H = Math.max(H, y + height / 2 + ROWG)
     }
     return { W, H, edges, boxes, axis, nodeEdges, nodeCells, endpoints }
   }
-  let g = $derived(compute(rec, enabled && feeds ? feeds : []))
+  let g = $derived(compute(rec, enabled && feeds ? feeds : [], ixMeta))
   // hover/focus 某节点 → 高亮"到这个 node 的所有可达线路", 并在每条边中点显示其 peer 权重。
   // 选中(点击)优先于 hover: 一旦选中, hover 不再改变高亮, 直到点空白处退出。
   let hovered = $state(null)
@@ -480,7 +563,7 @@
       {/if}
       {#each g.endpoints as end}
         {@const top = end.y - end.height / 2}
-        {@const label = end.sources.map(r => `${r.ix} RS · AS${r.asn} · ${r.collector}`).join(' / ')}
+        {@const label = end.items.map(r => r.tip).join(' / ')}
         <g class="rs-node" class:gdim={hoverSet && !hoverSet.has(end.key)}
            role="button" tabindex="0" aria-label={label} aria-pressed={selected === end.key}
            onmouseenter={() => hovered = end.key} onmouseleave={() => hovered = null}
@@ -488,10 +571,34 @@
            onclick={e => { e.stopPropagation(); if (!justPanned) selected = selected === end.key ? null : end.key }}
            onkeydown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selected = selected === end.key ? null : end.key } }}>
           <title>{label}</title>
-          <rect x={end.x - NW / 2} y={top} width={NW} height={end.height} rx="6" />
-          <text x={end.x} y={top + 15}>IX Route Servers</text>
-          {#each end.sources as r, i}
-            <text class="rs-name" x={end.x} y={top + 31 + 15 * i}>{r.ix} · AS{r.asn}</text>
+          <rect class="rs-box" x={end.left} y={top} width={end.width} height={end.height} rx="6" />
+          <text class="rs-title" x={end.x} y={top + 15}>IX Route Servers</text>
+          <line class="rs-sep" x1={end.left + 8} y1={top + 22} x2={end.right - 8} y2={top + 22} />
+          {#each end.items as r, i}
+            {@const ry = top + RS_TOP + RS_ROW_H * i}
+            {@const cy = ry + RS_ROW_H / 2}
+            {@const tx = end.left + RS_PX + (r.flag ? RS_FLAG_W + RS_FLAG_GAP : 0)}
+            {#if r.id}
+              <g class="rs-row link" role="link" tabindex="0" aria-label={r.tip}
+                 onclick={e => openIx(e, r.id)} onkeydown={e => onIxKey(e, r.id)}>
+                <title>{r.tip}</title>
+                <rect class="rs-row-bg" x={end.left + 4} y={ry + 1} width={end.width - 8} height={RS_ROW_H - 2} rx="4" />
+                {#if r.flag}
+                  <image href={r.flag} x={end.left + RS_PX} y={cy - RS_FLAG_H / 2} width={RS_FLAG_W} height={RS_FLAG_H} preserveAspectRatio="xMidYMid slice" />
+                  <rect class="rs-flag-bd" x={end.left + RS_PX} y={cy - RS_FLAG_H / 2} width={RS_FLAG_W} height={RS_FLAG_H} rx="1.5" />
+                {/if}
+                <text class="rs-name" x={tx} y={cy + 0.5}>{r.ix}</text>
+              </g>
+            {:else}
+              <g class="rs-row">
+                <title>{r.tip}</title>
+                {#if r.flag}
+                  <image href={r.flag} x={end.left + RS_PX} y={cy - RS_FLAG_H / 2} width={RS_FLAG_W} height={RS_FLAG_H} preserveAspectRatio="xMidYMid slice" />
+                  <rect class="rs-flag-bd" x={end.left + RS_PX} y={cy - RS_FLAG_H / 2} width={RS_FLAG_W} height={RS_FLAG_H} rx="1.5" />
+                {/if}
+                <text class="rs-name" x={tx} y={cy + 0.5}>{r.ix}</text>
+              </g>
+            {/if}
           {/each}
         </g>
       {/each}
@@ -556,12 +663,21 @@
   .graphbox.empty { padding:12px 112px 12px 10px; }
   .empty > .rs-toggle { right:8px; }
   .graphbox:not(.empty) > .rs-note { padding:10px 120px 6px 10px; min-height:42px; }
-  .rs-line, .rs-node rect { stroke:color-mix(in srgb, #9665ef 80%, var(--fg)); stroke-dasharray:4 3; stroke-width:1.5; }
+  .rs-line, .rs-node .rs-box { stroke:color-mix(in srgb, #9665ef 80%, var(--fg)); stroke-dasharray:4 3; stroke-width:1.5; }
   .rs-node { cursor:pointer; }
-  .rs-node rect { fill:color-mix(in srgb, #9665ef 12%, var(--panel)); }
-  .rs-node text { fill:color-mix(in srgb, #9665ef 55%, var(--fg)); font:600 11px var(--mono); text-anchor:middle; }
-  .rs-node .rs-name { fill:var(--fg); font:10px var(--sans); }
-  .rs-node:hover rect, .rs-node[aria-pressed=true] rect { stroke-width:2.5; }
+  .rs-node .rs-box { fill:color-mix(in srgb, #9665ef 12%, var(--panel)); }
+  .rs-node .rs-title { fill:color-mix(in srgb, #9665ef 55%, var(--fg)); font:600 11px var(--mono); text-anchor:middle; }
+  .rs-node .rs-sep { stroke:color-mix(in srgb, #9665ef 28%, var(--line)); stroke-width:1; }
+  .rs-node .rs-name { fill:var(--fg); font:500 11px var(--sans); text-anchor:start; dominant-baseline:middle; }
+  .rs-node .rs-flag-bd { fill:none; stroke:color-mix(in srgb, var(--fg) 22%, transparent); stroke-width:.6; }
+  .rs-node .rs-row-bg { fill:transparent; stroke:none; }
+  .rs-node .rs-row.link { cursor:pointer; }
+  .rs-node .rs-row.link:hover .rs-row-bg,
+  .rs-node .rs-row.link:focus-visible .rs-row-bg { fill:color-mix(in srgb, #9665ef 18%, transparent); }
+  .rs-node .rs-row.link:hover .rs-name,
+  .rs-node .rs-row.link:focus-visible .rs-name { fill:var(--accent); text-decoration:underline; }
+  .rs-node .rs-row.link:focus { outline:none; }
+  .rs-node:hover .rs-box, .rs-node[aria-pressed=true] .rs-box { stroke-width:2.5; }
   .graphbox:has(> .rs-toggle):not(:has(.rs-note)) .graphwrap { padding-top:34px; }
 
   /* 内嵌图容器: 相对定位, 右上角浮一个全屏按钮 */
