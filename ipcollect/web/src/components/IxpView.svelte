@@ -2,7 +2,7 @@
   // PeeringDB IXP 详情(主内容区, mode==='ixp')。目录侧栏已删 —— 导航改由顶栏搜索框(IX 名/AS)
   // 与「IX 目录」SSR 页承担; 本视图只渲染单个选中 IX 的详情, 空态给热门交换中心快捷入口。
   // 详情沿用详情面板范式: .dsec 分区 + 平铺指标 + 标准表。成员表可即时筛选/排序, 点行下钻 ASN。
-  import { onMount } from 'svelte'
+  import { onMount, untrack } from 'svelte'
   import Fa from 'svelte-fa'
   import { S } from '../lib/store.svelte.js'
   import { t } from '../lib/i18n.js'
@@ -51,29 +51,32 @@
     })
   })
 
-  let supportedRs = $state(new Set())
+  let supportedRs = $state.raw(new Set())
   let rsSupported = $derived(!!(ix?.name && supportedRs.has(ix.name)))
   const RS_LIMIT = 100
   let rsFam = $state('all')
   let rsInput = $state('')
   let rsApplied = $state('')
   let rsPage = $state(0)
-  let rsState = $state({ loading: false, error: '', rows: [], total: 0, more: false })
+  let rsState = $state.raw({ loading: false, error: '', rows: [], total: 0, more: false })
   let rsGen = 0
 
   $effect(() => {
     const ver = S.meta?.version
-    if (!ver || !S.meta?.files?.rs_paths?.length) { supportedRs = new Set(); return }
+    const hasRs = !!S.meta?.files?.rs_paths?.length
+    if (!ver || !hasRs) { supportedRs = new Set(); return }
     let cancelled = false
-    getSupportedRsIxSet().then(s => { if (!cancelled) supportedRs = s }).catch(() => {})
+    untrack(() => getSupportedRsIxSet()).then(s => { if (!cancelled) supportedRs = s }).catch(() => {})
     return () => { cancelled = true }
   })
 
   // 切换 IX 时重置 RS 路由筛选与分页
   $effect(() => {
     S.ixp?.selected
-    rsFam = 'all'; rsInput = ''; rsApplied = ''; rsPage = 0
-    rsState = { loading: false, error: '', rows: [], total: 0, more: false }
+    untrack(() => {
+      rsFam = 'all'; rsInput = ''; rsApplied = ''; rsPage = 0
+      rsState = { loading: false, error: '', rows: [], total: 0, more: false }
+    })
   })
 
   // 支持的 IXP 自动加载其 RS 可见路由(分页 + 筛选)
@@ -86,13 +89,15 @@
     if (!name || !ok) return
     const gen = ++rsGen
     const isStale = () => gen !== rsGen
-    rsState = { ...rsState, loading: true, error: '' }
-    loadIxpRsRoutes(name, { fam, query: qstr, page, limit: RS_LIMIT }, isStale).then(res => {
-      if (isStale()) return
-      rsState = { loading: false, error: '', rows: res.rows, total: res.total, more: res.more }
-    }).catch(e => {
-      if (isStale()) return
-      rsState = { loading: false, error: e?.message || t('query_failed'), rows: [], total: 0, more: false }
+    untrack(() => {
+      rsState = { ...rsState, loading: true, error: '' }
+      loadIxpRsRoutes(name, { fam, query: qstr, page, limit: RS_LIMIT }, isStale).then(res => {
+        if (isStale()) return
+        rsState = { loading: false, error: '', rows: res.rows, total: res.total, more: res.more }
+      }).catch(e => {
+        if (isStale()) return
+        rsState = { loading: false, error: e?.message || t('query_failed'), rows: [], total: 0, more: false }
+      })
     })
   })
 
