@@ -268,15 +268,14 @@
     return { d: `M${x1.toFixed(1)},${y1.toFixed(1)} C${mx},${y1.toFixed(1)} ${mx},${y2.toFixed(1)} ${x2.toFixed(1)},${y2.toFixed(1)}`, cls, sw }
   }
   const ek2 = (au, du, av, dv) => au + ':' + du + '>' + av + ':' + dv   // 边键: 上游asn:距离 > 下游asn:距离
-  const hasRs = $derived(!!S.meta?.files?.rs_paths_pid?.length && rec.pid != null)
+  const canRs = $derived(!!S.meta?.files?.rs_paths_pid?.length && rec.pid != null)
   const zh = $derived(S.lang === 'zh')
   let feeds = $state.raw(null)
-  let failed = $state(false)
+  const hasRs = $derived(!!feeds?.length)
   const enabled = $derived(hasRs && S.showIxRs)
   const rsLabel = $derived(zh ? '显示 IX 路由服务器（全局）' : 'Show IX route servers (global)')
   function toggleRs() {
     selected = hovered = null
-    failed = false
     S.showIxRs = !S.showIxRs
     if (full && !g) closeFull()
     localStorage.setItem('ipc-show-ix-rs', S.showIxRs ? '1' : '0')
@@ -288,16 +287,17 @@
     }
     return m
   })
-  // DetailBody keys this component by prefix. Keep fetched rows for repeated toggles.
+  // DetailBody keys this component by prefix. Probe RS paths once so the toggle only appears when present.
   $effect(() => {
-    if (!enabled) return
-    if (S.meta?.has_peeringdb && !(S.ixp?.rows?.length) && !S.ixp?.loading) loadIxpList()
-    if (feeds || failed) return
+    if (!canRs || feeds !== null) return
     let cancelled = false
     loadRouteServers(rec.pid).then(rows => {
       if (!cancelled) feeds = rows
-    }).catch(() => { if (!cancelled) failed = true })
+    }).catch(() => { if (!cancelled) feeds = [] })
     return () => { cancelled = true }
+  })
+  $effect(() => {
+    if (enabled && S.meta?.has_peeringdb && !(S.ixp?.rows?.length) && !S.ixp?.loading) loadIxpList()
   })
 
   function compute(rec, rsPaths, ixMap) {
@@ -510,15 +510,6 @@
   </button>
 {/snippet}
 
-{#snippet rsInfo()}
-  <div class="rs-note" role="status">
-    {#if failed}{zh ? 'IX RS 数据加载失败' : 'IX RS data unavailable'}
-    {:else if !feeds}{zh ? '正在加载 IX RS…' : 'Loading IX RS…'}
-    {:else if !feeds.length}{zh ? '此快照未观测到该前缀的直连 IX RS 路径' : 'No direct IX RS paths observed for this prefix in this snapshot'}
-    {/if}
-  </div>
-{/snippet}
-
 {#if g}
   {#snippet edge(e, dim, hi)}
     <g class:gdim={dim}>
@@ -612,7 +603,6 @@
         <path d="M2 6V2h4M14 6V2h-4M2 10v4h4M14 10v4h-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
       </svg>
     </button>
-    {#if enabled && !feeds?.length}{@render rsInfo()}{/if}
     <!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
     <div class="graphwrap" class:grabbing={!!pan} onclick={onBgClick}
          onpointerdown={onPanDown} onpointermove={onPanMove} onpointerup={onPanUp} onpointercancel={onPanUp}>
@@ -650,7 +640,7 @@
 {:else if hasRs}
   <div class="graphbox empty">
     {@render rsSwitch()}
-    {#if enabled}{@render rsInfo()}{:else}{zh ? '未观测到 Tier-1 路径' : 'No Tier-1 paths observed'}{/if}
+    {zh ? '未观测到 Tier-1 路径' : 'No Tier-1 paths observed'}
   </div>
 {/if}
 
@@ -659,10 +649,8 @@
   .graphbox > .rs-toggle { position:absolute; top:8px; right:42px; z-index:3; }
   .rs-toggle:hover, .rs-toggle[aria-pressed=true] { color:var(--accent); border-color:currentColor; }
   .rs-toggle[aria-pressed=true] { background:color-mix(in srgb,var(--accent) 12%,var(--bg)); }
-  .graphbox.empty, .rs-note { color:var(--muted); font:12px/1.5 var(--sans); }
-  .graphbox.empty { padding:12px 112px 12px 10px; }
+  .graphbox.empty { color:var(--muted); font:12px/1.5 var(--sans); padding:12px 112px 12px 10px; }
   .empty > .rs-toggle { right:8px; }
-  .graphbox:not(.empty) > .rs-note { padding:10px 120px 6px 10px; min-height:42px; }
   .rs-line, .rs-node .rs-box { stroke:color-mix(in srgb, #9665ef 80%, var(--fg)); stroke-dasharray:4 3; stroke-width:1.5; }
   .rs-node { cursor:pointer; }
   .rs-node .rs-box { fill:color-mix(in srgb, #9665ef 12%, var(--panel)); }
@@ -678,7 +666,7 @@
   .rs-node .rs-row.link:focus-visible .rs-name { fill:var(--accent); text-decoration:underline; }
   .rs-node .rs-row.link:focus { outline:none; }
   .rs-node:hover .rs-box, .rs-node[aria-pressed=true] .rs-box { stroke-width:2.5; }
-  .graphbox:has(> .rs-toggle):not(:has(.rs-note)) .graphwrap { padding-top:34px; }
+  .graphbox:has(> .rs-toggle) .graphwrap { padding-top:34px; }
 
   /* 内嵌图容器: 相对定位, 右上角浮一个全屏按钮 */
   .graphbox { position: relative; }
