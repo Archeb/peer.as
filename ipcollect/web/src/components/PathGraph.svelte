@@ -133,10 +133,53 @@
     clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg')
     const src = live.querySelectorAll('*'), dst = clone.querySelectorAll('*')
     for (let i = 0; i < src.length; i++) {
+      if (src[i].closest?.('foreignObject')) continue
       const cs = getComputedStyle(src[i])
       let s = ''
       for (const p of EXPORT_PROPS) { const v = cs.getPropertyValue(p); if (v && v !== 'normal') s += `${p}:${v};` }
       dst[i].setAttribute('style', s); dst[i].removeAttribute('class')
+    }
+    // 导出图不支持 HTML foreignObject(会污染 canvas): 替换成纯 SVG 前几项 + "+N more"
+    const NS = 'http://www.w3.org/2000/svg'
+    const fgColor = getComputedStyle(live).getPropertyValue('--fg').trim() || '#111'
+    const mutedColor = getComputedStyle(live).getPropertyValue('--muted').trim() || '#666'
+    const endMap = new Map((g?.endpoints || []).map(e => [e.key, e]))
+    for (const fo of [...clone.querySelectorAll('foreignObject[data-rs-key]')]) {
+      const end = endMap.get(fo.getAttribute('data-rs-key'))
+      if (!end) { fo.remove(); continue }
+      const top = end.y - end.height / 2
+      const grp = document.createElementNS(NS, 'g')
+      const more = end.items.length > RS_MAX_ROWS
+      const shown = more ? end.items.slice(0, RS_MAX_ROWS - 1) : end.items
+      shown.forEach((r, i) => {
+        const cy = top + RS_TOP + RS_ROW_H * i + RS_ROW_H / 2
+        if (r.flag) {
+          const im = document.createElementNS(NS, 'image')
+          im.setAttribute('href', r.flag)
+          im.setAttribute('x', String(end.left + RS_PX))
+          im.setAttribute('y', String(cy - RS_FLAG_H / 2))
+          im.setAttribute('width', String(RS_FLAG_W))
+          im.setAttribute('height', String(RS_FLAG_H))
+          im.setAttribute('preserveAspectRatio', 'xMidYMid slice')
+          grp.appendChild(im)
+        }
+        const tx = document.createElementNS(NS, 'text')
+        tx.setAttribute('x', String(end.left + RS_PX + (r.flag ? RS_FLAG_W + RS_FLAG_GAP : 0)))
+        tx.setAttribute('y', String(cy + 0.5))
+        tx.setAttribute('style', `fill:${fgColor};font-family:sans-serif;font-size:11px;font-weight:500;text-anchor:start;dominant-baseline:middle;`)
+        tx.textContent = r.ix.length > 19 ? r.ix.slice(0, 18) + '…' : r.ix
+        grp.appendChild(tx)
+      })
+      if (more) {
+        const cy = top + RS_TOP + RS_ROW_H * (RS_MAX_ROWS - 1) + RS_ROW_H / 2
+        const tx = document.createElementNS(NS, 'text')
+        tx.setAttribute('x', String(end.left + RS_PX))
+        tx.setAttribute('y', String(cy + 0.5))
+        tx.setAttribute('style', `fill:${mutedColor};font-family:sans-serif;font-size:10.5px;text-anchor:start;dominant-baseline:middle;`)
+        tx.textContent = `+${end.items.length - shown.length} more`
+        grp.appendChild(tx)
+      }
+      fo.replaceWith(grp)
     }
     const imgs = [...clone.querySelectorAll('image')]
     await Promise.all(imgs.map(async img => {
@@ -238,7 +281,7 @@
   function onBgClick(ev) { ev?.stopPropagation?.(); if (justPanned) return; selected = null }
 
   const NW = 120, NH = 34, COLG = 56, ROWG = 14, HEAD = 26
-  const RS_PX = 10, RS_COL_GAP = 12, RS_FLAG_W = 14, RS_FLAG_H = 10.5, RS_FLAG_GAP = 6, RS_ROW_H = 21, RS_TOP = 26, RS_BOT = 6, RS_MAX_SINGLE = 8
+  const RS_PX = 10, RS_FLAG_W = 14, RS_FLAG_H = 10.5, RS_FLAG_GAP = 6, RS_ROW_H = 22, RS_TOP = 26, RS_BOT = 6, RS_MAX_ROWS = 4, RS_MAX_W = 168, RS_MAX_H = 96
   let _mctx = null
   function textW(str, font) {
     if (typeof document !== 'undefined') {
@@ -252,12 +295,6 @@
     if (justPanned || !id) return
     full = false
     openIxpBrowser(id)
-  }
-  function onIxKey(ev, id) {
-    if (ev.key === 'Enter' || ev.key === ' ') {
-      ev.preventDefault(); ev.stopPropagation()
-      if (id) { full = false; openIxpBrowser(id) }
-    }
   }
   // 距离轴标签(语言感知): 横轴 = 到 origin 的 AS 跳数; 第 0 列就是 origin。
   const distLabel = d => d === 0 ? 'origin' : `${d}`
@@ -283,7 +320,7 @@
   let ixMeta = $derived.by(() => {
     const m = new Map()
     for (const r of (S.ixp?.rows || [])) {
-      if (r?.name && !m.has(r.name)) m.set(r.name, { id: r.ix_id, cc: r.country || '' })
+      if (r?.name && !m.has(r.name)) m.set(r.name, { id: r.ix_id, cc: r.country || '', nets: r.net_count || 0 })
     }
     return m
   })
@@ -457,46 +494,39 @@
         if (!entry) {
           const meta = ixMap.get(r.ix)
           const cc = meta?.cc || ''
-          entry = { ix: r.ix, id: meta?.id || null, cc, flag: cc ? flagSrc(cc) : '', details: [] }
+          entry = { ix: r.ix, id: meta?.id || null, cc, nets: meta?.nets || 0, flag: cc ? flagSrc(cc) : '', details: [] }
           byIx.set(r.ix, entry)
         }
         entry.details.push(`AS${r.asn} · ${r.collector}`)
       }
-      const items = [...byIx.values()].map(it => {
-        const fw = it.flag ? (RS_FLAG_W + RS_FLAG_GAP) : 0
-        return {
-          ...it,
-          rowW: Math.ceil(fw + textW(it.ix, '500 11px system-ui, sans-serif') + 10),
-          tip: `${it.ix} (${[...new Set(it.details)].join(', ')})`,
-        }
-      })
-      const cols = items.length > 18 ? 3 : items.length > RS_MAX_SINGLE ? 2 : 1
-      const rowsPerCol = Math.ceil(items.length / cols)
-      const colWidths = Array.from({ length: cols }, (_, ci) => {
-        const slice = items.slice(ci * rowsPerCol, (ci + 1) * rowsPerCol)
-        return slice.reduce((mx, it) => Math.max(mx, it.rowW), 0)
-      })
+      const items = [...byIx.values()]
+        .sort((a, b) => (b.nets - a.nets) || a.ix.localeCompare(b.ix))
+        .map(it => {
+          const fw = it.flag ? (RS_FLAG_W + RS_FLAG_GAP) : 0
+          const tw = textW(it.ix, '500 11px system-ui, sans-serif')
+          return {
+            ...it,
+            tw,
+            rowW: Math.ceil(fw + tw + 12),
+            tip: `${it.ix} (${[...new Set(it.details)].join(', ')})`,
+          }
+        })
       const title = items.length > 1 ? `IX Route Servers (${items.length})` : 'IX Route Servers'
       const rsHeadW = RS_PX * 2 + textW(title, '600 11px monospace') + 6
-      const gridW = RS_PX * 2 + colWidths.reduce((s, cw) => s + cw, 0) + RS_COL_GAP * (cols - 1)
-      const width = Math.ceil(Math.max(NW, rsHeadW, gridW))
-      // If card width exceeds gridW (single short item), expand the lone column cleanly.
-      if (cols === 1) colWidths[0] = Math.max(colWidths[0], width - RS_PX * 2)
+      const maxRowW = items.reduce((mx, it) => Math.max(mx, it.rowW), 0)
+      const prelimScroll = items.length > RS_MAX_ROWS
+      const width = Math.min(RS_MAX_W, Math.ceil(Math.max(NW, rsHeadW, RS_PX * 2 + maxRowW + (prelimScroll ? 8 : 0))))
+      const availTextW = Math.max(60, width - 20 - RS_FLAG_W - RS_FLAG_GAP - (prelimScroll ? 6 : 0))
+      const contentH = items.reduce((sum, it) => {
+        const lines = Math.max(1, Math.ceil(it.tw / availTextW))
+        return sum + (lines > 1 ? 6 + lines * 14 : RS_ROW_H)
+      }, 0)
+      const scrollable = items.length > RS_MAX_ROWS || contentH > RS_MAX_H
+      const listH = scrollable ? RS_MAX_H : Math.max(RS_ROW_H, contentH)
       const left = cx(start.d + 1) - NW / 2
       const right = left + width
-      const colOffsets = []
-      let curX = left + RS_PX
-      for (let ci = 0; ci < cols; ci++) {
-        colOffsets.push(curX)
-        curX += colWidths[ci] + RS_COL_GAP
-      }
-      const placed = items.map((it, idx) => {
-        const ci = Math.floor(idx / rowsPerCol)
-        const ri = idx % rowsPerCol
-        return { ...it, ci, ri, cx0: colOffsets[ci], cw: colWidths[ci] }
-      })
       const x1 = cx(start.d) + NW / 2
-      const height = RS_TOP + RS_ROW_H * rowsPerCol + RS_BOT
+      const height = RS_TOP + listH + RS_BOT
       let y = Y[start.asn]
       const overlapsX = b => {
         const bl = b.left != null ? b.left : (b.x - NW / 2)
@@ -510,7 +540,7 @@
       }
       const line = bezier(x1, Y[start.asn], left, y)
       endpoints.push({
-        ...start, title, items: placed, cols, rowsPerCol, colOffsets, colWidths,
+        ...start, title, items, scrollable, listH,
         left, right, width, x: left + width / 2, y, height, line: line.d, x1, y1: Y[start.asn],
       })
       W = Math.max(W, right + pad)
@@ -589,38 +619,27 @@
           <rect class="rs-box" x={end.left} y={top} width={end.width} height={end.height} rx="6" />
           <text class="rs-title" x={end.x} y={top + 15}>{end.title}</text>
           <line class="rs-sep" x1={end.left + 8} y1={top + 22} x2={end.right - 8} y2={top + 22} />
-          {#if end.cols > 1}
-            {#each Array.from({ length: end.cols - 1 }, (_, ci) => ci) as ci}
-              {@const sx = end.colOffsets[ci] + end.colWidths[ci] + RS_COL_GAP / 2}
-              <line class="rs-sep" x1={sx} y1={top + 26} x2={sx} y2={top + end.height - 6} />
-            {/each}
-          {/if}
-          {#each end.items as r}
-            {@const ry = top + RS_TOP + RS_ROW_H * r.ri}
-            {@const cy = ry + RS_ROW_H / 2}
-            {@const tx = r.cx0 + (r.flag ? RS_FLAG_W + RS_FLAG_GAP : 0)}
-            {#if r.id}
-              <g class="rs-row link" role="link" tabindex="0" aria-label={r.tip}
-                 onclick={e => openIx(e, r.id)} onkeydown={e => onIxKey(e, r.id)}>
-                <title>{r.tip}</title>
-                <rect class="rs-row-bg" x={r.cx0 - 4} y={ry + 1} width={r.cw + 4} height={RS_ROW_H - 2} rx="4" />
-                {#if r.flag}
-                  <image href={r.flag} x={r.cx0} y={cy - RS_FLAG_H / 2} width={RS_FLAG_W} height={RS_FLAG_H} preserveAspectRatio="xMidYMid slice" />
-                  <rect class="rs-flag-bd" x={r.cx0} y={cy - RS_FLAG_H / 2} width={RS_FLAG_W} height={RS_FLAG_H} rx="1.5" />
+          <foreignObject data-rs-key={end.key} x={end.left + 2} y={top + RS_TOP} width={end.width - 4} height={end.listH}>
+            <!-- svelte-ignore a11y_no_static_element_interactions -->
+            <div xmlns="http://www.w3.org/1999/xhtml" class="rs-list" class:scroll={end.scrollable}
+                 onwheel={e => { if (end.scrollable) e.stopPropagation() }}
+                 onpointerdown={e => { if (end.scrollable) e.stopPropagation() }}>
+              {#each end.items as r}
+                {#if r.id}
+                  <button type="button" class="rs-item link" title={r.tip}
+                          onclick={e => openIx(e, r.id)}>
+                    {#if r.flag}<img class="rs-flag" src={r.flag} alt="" />{/if}
+                    <span class="rs-ix">{r.ix}</span>
+                  </button>
+                {:else}
+                  <div class="rs-item" title={r.tip}>
+                    {#if r.flag}<img class="rs-flag" src={r.flag} alt="" />{/if}
+                    <span class="rs-ix">{r.ix}</span>
+                  </div>
                 {/if}
-                <text class="rs-name" x={tx} y={cy + 0.5}>{r.ix}</text>
-              </g>
-            {:else}
-              <g class="rs-row">
-                <title>{r.tip}</title>
-                {#if r.flag}
-                  <image href={r.flag} x={r.cx0} y={cy - RS_FLAG_H / 2} width={RS_FLAG_W} height={RS_FLAG_H} preserveAspectRatio="xMidYMid slice" />
-                  <rect class="rs-flag-bd" x={r.cx0} y={cy - RS_FLAG_H / 2} width={RS_FLAG_W} height={RS_FLAG_H} rx="1.5" />
-                {/if}
-                <text class="rs-name" x={tx} y={cy + 0.5}>{r.ix}</text>
-              </g>
-            {/if}
-          {/each}
+              {/each}
+            </div>
+          </foreignObject>
         </g>
       {/each}
     </svg>
@@ -686,15 +705,21 @@
   .rs-node .rs-box { fill:color-mix(in srgb, #9665ef 12%, var(--panel)); }
   .rs-node .rs-title { fill:color-mix(in srgb, #9665ef 55%, var(--fg)); font:600 11px var(--mono); text-anchor:middle; }
   .rs-node .rs-sep { stroke:color-mix(in srgb, #9665ef 28%, var(--line)); stroke-width:1; }
-  .rs-node .rs-name { fill:var(--fg); font:500 11px var(--sans); text-anchor:start; dominant-baseline:middle; }
-  .rs-node .rs-flag-bd { fill:none; stroke:color-mix(in srgb, var(--fg) 22%, transparent); stroke-width:.6; }
-  .rs-node .rs-row-bg { fill:transparent; stroke:none; }
-  .rs-node .rs-row.link { cursor:pointer; }
-  .rs-node .rs-row.link:hover .rs-row-bg,
-  .rs-node .rs-row.link:focus-visible .rs-row-bg { fill:color-mix(in srgb, #9665ef 18%, transparent); }
-  .rs-node .rs-row.link:hover .rs-name,
-  .rs-node .rs-row.link:focus-visible .rs-name { fill:var(--accent); text-decoration:underline; }
-  .rs-node .rs-row.link:focus { outline:none; }
+  .rs-list { width:100%; height:100%; box-sizing:border-box; padding:0 4px; overflow:hidden; display:flex; flex-direction:column; }
+  .rs-list.scroll { overflow-y:auto; overscroll-behavior:contain; scrollbar-width:thin; scrollbar-color:color-mix(in srgb, #9665ef 45%, var(--muted)) transparent; }
+  .rs-list.scroll::-webkit-scrollbar { width:4px; }
+  .rs-list.scroll::-webkit-scrollbar-thumb { background:color-mix(in srgb, #9665ef 45%, var(--muted)); border-radius:4px; }
+  .rs-list.scroll::-webkit-scrollbar-track { background:transparent; }
+  .rs-item {
+    display:flex; align-items:flex-start; gap:6px; width:100%; min-height:22px; flex:0 0 auto;
+    box-sizing:border-box; padding:3px 4px; border:0; border-radius:4px; background:transparent;
+    color:var(--fg); font:500 11px/1.28 var(--sans); text-align:left; min-width:0;
+  }
+  .rs-item.link { cursor:pointer; }
+  .rs-item.link:hover, .rs-item.link:focus-visible { background:color-mix(in srgb, #9665ef 18%, transparent); color:var(--accent); outline:none; }
+  .rs-item.link:hover .rs-ix, .rs-item.link:focus-visible .rs-ix { text-decoration:underline; }
+  .rs-flag { width:14px; height:10.5px; flex:0 0 14px; margin-top:2px; border-radius:1.5px; object-fit:cover; box-shadow:0 0 0 1px color-mix(in srgb, var(--fg) 22%, transparent); }
+  .rs-ix { white-space:normal; overflow-wrap:anywhere; min-width:0; }
   .rs-node:hover .rs-box, .rs-node[aria-pressed=true] .rs-box { stroke-width:2.5; }
   .graphbox:has(> .rs-toggle) .graphwrap { padding-top:34px; }
 
