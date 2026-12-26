@@ -23,7 +23,8 @@ export const STRINGS = {
     loading: '正在加载查询引擎 (DuckDB-WASM)…', loading_ext: '正在加载 parquet 扩展…', querying: '查询中…',
     preparing_path: '正在加载 AS_PATH 查询引擎…', scanning_path: '正在搜索 AS_PATH，已扫描分片',
     col_prefix: '前缀', col_origin: 'origin asn', col_loc: '位置', col_path: '#path',
-    col_seg: '本段', col_match: '匹配观测', match_majority: '超过半数 peer 观测匹配',
+    col_seg: '本段', col_match: '匹配观测', col_rs_path: 'RS 路径', match_majority: '超过半数 peer 观测匹配',
+    rs_search_empty: '当前数据版本未包含 IX RS 观测数据',
     match_hint: '匹配 peer 观测 / 本前缀已导出的全部 peer 观测', no_results: '无结果', no_data_cc: '该国家暂无数据',
     // 404 —— 通用「页面未找到」守卫(整站, 非仅路由)
     nf_title: '页面未找到', nf_back: '返回上一页',
@@ -98,6 +99,7 @@ export const STRINGS = {
     ixp_pick: '在上方搜索框输入 IX 名称跳转，或从「IX 目录」按地区浏览', ixp_members: '成员', ixp_facilities: '机房',
     ixp_capacity: '端口容量', ixp_lans: '交换 LAN', ixp_prefixes: '交换网段', ixp_speed: '速率', ixp_member_filter: '筛选成员（ASN / 名称 / IP）',
     ixp_popular: '热门交换中心',
+    ixp_rs_routes: 'RS 可见路由', ixp_rs_filter: '筛选前缀 / Origin / Path（回车）', ixp_rs_path: 'RS 可见路径', ixp_rs_open_search: '在 BGP 观测中搜索',
     // ── 顶栏搜索框(历史 + 建议)──
     sb_recent: '最近搜索', sb_recent_clear: '清空', sb_g_jump: '直达', sb_g_as: '自治系统', sb_g_ix: '交换中心',
     sb_open_prefix: '打开前缀详情', sb_search_name: '按名称搜索 “{q}”', sb_no_recent: '暂无最近搜索',
@@ -183,7 +185,8 @@ export const STRINGS = {
     exp_irr: 'IRR status', exp_moas: 'MOAS origins', exp_best: 'Representative observed path', exp_segs: 'Sub-prefixes',
     exp_match_peers: 'Matching peer observations', exp_observed_peers: 'All exported peer observations', exp_match_share: 'Matching observation share',
     col_prefix: 'Prefix', col_origin: 'origin asn', col_loc: 'Location', col_path: '#path',
-    col_seg: 'Segs', col_match: 'matching observations', match_majority: 'Matched by a majority of peer observations',
+    col_seg: 'Segs', col_match: 'matching observations', col_rs_path: 'RS path', match_majority: 'Matched by a majority of peer observations',
+    rs_search_empty: 'This data version does not include IX RS observations',
     match_hint: 'Matching peer observations / all exported peer observations for this prefix', no_results: 'no results', no_data_cc: 'No data for this country',
     // 404 — general "page not found" guard (whole site, not only routing)
     nf_title: 'Page not found', nf_back: 'Go back',
@@ -250,6 +253,7 @@ export const STRINGS = {
     ixp_pick: 'Search an exchange name in the box above, or browse by region in the IX Directory', ixp_members: 'Members', ixp_facilities: 'Facilities',
     ixp_capacity: 'Port capacity', ixp_lans: 'Exchange LANs', ixp_prefixes: 'LAN prefixes', ixp_speed: 'Speed', ixp_member_filter: 'Filter members (ASN / name / IP)',
     ixp_popular: 'Popular exchanges',
+    ixp_rs_routes: 'RS-observed routes', ixp_rs_filter: 'Filter prefix / origin / path (Enter)', ixp_rs_path: 'RS-visible path', ixp_rs_open_search: 'Search in BGP Insight',
     // ── Topbar search (history + suggestions) ──
     sb_recent: 'Recent', sb_recent_clear: 'Clear', sb_g_jump: 'Go to', sb_g_as: 'Networks', sb_g_ix: 'Exchanges',
     sb_open_prefix: 'Open prefix detail', sb_search_name: 'Search “{q}”', sb_no_recent: 'No recent searches',

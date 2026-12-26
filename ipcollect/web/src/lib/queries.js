@@ -1,7 +1,7 @@
 // 搜索 / insight 逻辑 (从 web_ref/app.js 移植), 结果写入 S。
 import { S } from './store.svelte.js'
 import { t } from './i18n.js'
-import { q, queryPage, rpList, pathsFileFor, pathsearchFilesForOrigin, pathsearchFilesForOrigins,
+import { q, queryPage, rsQueryPage, rpList, pathsFileFor, pathsearchFilesForOrigin, pathsearchFilesForOrigins,
   byoriginFilesForOrigin, byoriginFilesForOrigins, originCountsFiles,
   prefixesFilesForRange, irrFilesForRange,
   assetSetFiles, assetSetFilesForKey, assetMemberFilesForKey, assetMemberOfFilesForKey, asnNeighFilesForAsn,
@@ -15,7 +15,7 @@ import { progressBegin, progressSet, progressFinish, progressAbort } from './pro
 import {
   int2ip, parseSeq, sqlStr, ccLabel, regionName, lowCut, lowCutFor, isLowVis, asnName, classifyQuery,
   asnsMatchingName, compilePathQuery, ip2range, ip6Range, parseBest, placeLabel, classifyRelation, isTier1,
-  registrableDomain,
+  registrableDomain, RS_CLEAN_PATH_SQL,
 } from './bgp.js'
 
 const NAME_CAP = 200   // AS 名称命中的 origin ASN 上限(过多则提示精确化)
@@ -162,6 +162,82 @@ export async function runSearch(keepPage = false, { forceOpenAsn = false } = {})
   const moasCol = S.meta?.has_n_origins ? ' n_origins,' : ''
   // RPKI/IRR 状态列(门控: 旧数据无此列不 SELECT)。结尾留逗号以拼进列表。
   const statSel = (S.meta?.has_rpki ? ' rpki,' : '') + (S.meta?.has_irr ? ' irr,' : '')
+
+  // ── IX Route Server 过滤分支(ix:* / ix:<名> / rs:<ASN>) ──
+  // 直接扫轻量 rs_paths(15MB) 再联表 prefixes(15MB)，无需扫 300MB+ pathsearch，也不污染主 AS_PATH 语义。
+  if (pq.hasRs) {
+    const rsFiles = S.meta?.files?.rs_paths || []
+    const prefixFiles = byFam([...(S.meta?.files?.prefixes || []), ...(S.meta?.files?.prefixes_v6 || [])])
+    if (!rsFiles.length || !prefixFiles.length) {
+      S.rows = []; S.more = false; S.mode = cc ? 'country' : 'global'
+      S.msg = t('rs_search_empty')
+      return
+    }
+    const rsParts = [pq.sqlRsCond(), pq.sqlRsPathCond(RS_CLEAN_PATH_SQL)].filter(x => x && x !== 'TRUE')
+    const rsWhere = rsParts.length ? rsParts.join(' AND ') : 'TRUE'
+    const pw = []
+    if (cc) {
+      pw.push(`cc = ${sqlStr(cc)}`)
+      if (city) {
+        const cities = S.cities || S.meta?.cities || await ensureCities()
+        if (stale()) return
+        if (cities?.[cc]) pw.push(`city = ${sqlStr(city)}`)
+      }
+    }
+    if (originAsns) pw.push(originAsns.length === 1 ? `origin_asn = ${originAsns[0]}` : `origin_asn IN (${originAsns.join(',')})`)
+    if (!inclLow) pw.push(`n_paths >= (CASE WHEN prefix LIKE '%:%' THEN ${Math.ceil(lowCutFor(true))} ELSE ${Math.ceil(lowCutFor(false))} END)`)
+    const prefixCols = `pid, prefix, cc, province, city, origin_asn,${statSel}${moasCol} n_paths`
+    const off = (S.page || 0) * limit
+    const report = (done, total) => {
+      if (stale()) return
+      S.scanStatus = `${t('scanning_path')} · ${done}/${total}`
+      progressSet(done / total)
+    }
+    let res
+    try {
+      S.scanStatus = S.ready ? t('scanning_path') : t('preparing_path')
+      if (!S.ready) await ensureEngine()
+      if (stale()) return
+      S.msg = t('querying')
+      progressBegin()
+      res = await rsQueryPage({
+        rsFiles, prefixFiles, rsWhere, cleanPathExpr: RS_CLEAN_PATH_SQL,
+        prefixWhere: pw.join(' AND '), prefixCols,
+        order: 'rs_ix_count DESC, n_paths DESC, pid',
+        limit: limit + 1, offset: off,
+      }, stale, report)
+      if (stale()) return
+    } catch (e) {
+      if (stale()) return
+      S.rows = []; S.more = false; S.msg = `${t('query_failed')}: ${e.message}`
+      return
+    } finally {
+      if (!stale()) {
+        S.scanStatus = ''
+        if (res) progressFinish()
+        else progressAbort()
+      }
+    }
+    let rows = res.rows || []
+    const more = rows.length > limit; if (more) rows = rows.slice(0, limit)
+    S.more = more
+    rows.forEach(r => {
+      r.rs_asns = r.rs_path ? String(r.rs_path).split(' ').map(Number).filter(Boolean) : []
+      r.rs_ix_count = Number(r.rs_ix_count) || 1
+      r._best = false
+    })
+    S.rows = rows
+    S.mode = cc ? 'country' : 'global'
+    S.sortKey = 'n_paths'; S.sortDir = -1
+    const N = `${rows.length}${more ? '+' : ''}`
+    const scope = cc ? `${ccLabel(cc)}${city ? ' · ' + city : ''}` : t('global')
+    const oTxt = originAsns ? ` · ${originLabel(originAsns, nameHit, nameQ, personName)}` : ''
+    S.msg = (S.lang === 'zh'
+      ? `${scope}：显示 ${N} 个前缀${oTxt} · RS [${pq.summary()}]` + (!inclLow ? ' · 已隐藏低可见' : '')
+      : `${scope}: ${N} prefixes${oTxt} · RS [${pq.summary()}]` + (!inclLow ? ' · low-vis hidden' : ''))
+    return
+  }
+
   const w = []
   let originFiles
   let fromExpr, cols, isGlobal = false
@@ -1248,6 +1324,79 @@ export async function selectIxp(ixId, { noUrl = false } = {}) {
   } catch (e) {
     S.ixp = { ...S.ixp, detail: { loading: false, error: e.message }, error: '' }
   }
+}
+
+// ── IXP 详情页「RS 可见路由」支持检测与分页查询 ──────────────────────
+// 仅读 rs_paths 首个分片(1.1MB)的 ix 列即可判断支持哪些 IXP，不触发全量下载。
+let _rsIxCache = { ver: null, promise: null }
+export async function getSupportedRsIxSet() {
+  const first = S.meta?.files?.rs_paths?.[0]
+  if (!first) return new Set()
+  const ver = S.meta?.version || ''
+  if (_rsIxCache.ver === ver && _rsIxCache.promise) return _rsIxCache.promise
+  const p = lookup(
+    async () => new Set((await read([first], ['ix'])).map(r => r.ix).filter(Boolean)),
+    async () => new Set((await q(`SELECT DISTINCT ix FROM ${rpList([first])}`)).map(r => r.ix).filter(Boolean)),
+  ).catch(() => new Set())
+  _rsIxCache = { ver, promise: p }
+  return p
+}
+
+export async function loadIxpRsRoutes(ixName, { fam = 'all', query = '', page = 0, limit = 100 } = {}, isStale) {
+  const rsFiles = S.meta?.files?.rs_paths || []
+  const allPx = [...(S.meta?.files?.prefixes || []), ...(S.meta?.files?.prefixes_v6 || [])]
+  const prefixFiles = fam === '4' ? allPx.filter(f => !f.includes('_v6/'))
+    : fam === '6' ? allPx.filter(f => f.includes('_v6/')) : allPx
+  if (!ixName || !rsFiles.length || !prefixFiles.length) return { rows: [], total: 0, more: false }
+  const rsParts = [`ix = ${sqlStr(ixName)}`]
+  const pxParts = []
+  const qs = String(query || '').trim()
+  if (qs) {
+    if (qs.includes('.') || qs.includes(':')) {
+      pxParts.push(`lower(prefix) LIKE ${sqlStr('%' + qs.toLowerCase() + '%')}`)
+    } else {
+      const pq = compilePathQuery(qs)
+      if (!pq.empty) {
+        const cond = pq.sqlRsPathCond(RS_CLEAN_PATH_SQL)
+        if (cond && cond !== 'TRUE') rsParts.push(cond)
+      }
+    }
+  }
+  const moasCol = S.meta?.has_n_origins ? ' n_origins,' : ''
+  const statSel = (S.meta?.has_rpki ? ' rpki,' : '') + (S.meta?.has_irr ? ' irr,' : '')
+  const prefixCols = `pid, prefix, cc, province, city, origin_asn,${statSel}${moasCol} n_paths`
+  const res = await rsQueryPage({
+    rsFiles, prefixFiles,
+    rsWhere: rsParts.join(' AND '),
+    cleanPathExpr: RS_CLEAN_PATH_SQL,
+    prefixWhere: pxParts.join(' AND '),
+    prefixCols,
+    order: 'n_paths DESC, pid',
+    limit: limit + 1,
+    offset: page * limit,
+    countTotal: true,
+  }, isStale)
+  if (isStale?.()) return { rows: [], total: 0, more: false }
+  let rows = res.rows || []
+  const more = rows.length > limit
+  if (more) rows = rows.slice(0, limit)
+  rows.forEach(r => {
+    r.rs_asns = r.rs_path ? String(r.rs_path).split(' ').map(Number).filter(Boolean) : []
+  })
+  return { rows, total: res.total || 0, more }
+}
+
+// 从 IXP 详情页一键带入「在 BGP 观测中搜索 ix:<name>」
+export function searchInRoutingByIx(ixName) {
+  if (!ixName) return
+  const tok = /\s/.test(ixName) ? `ix:"${ixName}"` : `ix:${ixName}`
+  S.view = 'routing'
+  S.mode = 'global'
+  S.dns = null; S.asset = null
+  Object.assign(S.filters, { ip: '', path: tok, cc: '', city: '', person: '' })
+  S.page = 0
+  go(ROUTING_HOME)
+  ensureBasic().then(() => S.view === 'routing' && runSearch()).catch(() => {})
 }
 
 // ── 结果表分页 + 导出 ─────────────────────────────────────────────

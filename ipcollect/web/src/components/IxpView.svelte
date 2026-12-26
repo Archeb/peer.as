@@ -6,10 +6,12 @@
   import Fa from 'svelte-fa'
   import { S } from '../lib/store.svelte.js'
   import { t } from '../lib/i18n.js'
-  import { ccLabel, flagSrc } from '../lib/bgp.js'
-  import { loadIxpList, selectIxp, showAsn } from '../lib/queries.js'
-  import { iNet, iSearch, iSpinner, iUsers, iBuilding, iPrefix, iLink, iExt, iCheck, iBolt } from '../lib/icons.js'
+  import { ccLabel, flagSrc, placeLabel } from '../lib/bgp.js'
+  import { loadIxpList, selectIxp, showAsn, showInsight, getSupportedRsIxSet, loadIxpRsRoutes, searchInRoutingByIx } from '../lib/queries.js'
+  import { iNet, iSearch, iSpinner, iUsers, iBuilding, iPrefix, iLink, iExt, iCheck, iBolt, iPath, iNodes, iArrowL, iArrowR } from '../lib/icons.js'
   import AsnTag from './AsnTag.svelte'
+  import AsPath from './AsPath.svelte'
+  import OriginStatus from './OriginStatus.svelte'
 
   const fmt = n => (n == null || n === '') ? '—' : Number(n).toLocaleString()
   const gbps = n => {
@@ -49,6 +51,61 @@
     })
   })
 
+  let supportedRs = $state(new Set())
+  let rsSupported = $derived(!!(ix?.name && supportedRs.has(ix.name)))
+  const RS_LIMIT = 100
+  let rsFam = $state('all')
+  let rsInput = $state('')
+  let rsApplied = $state('')
+  let rsPage = $state(0)
+  let rsState = $state({ loading: false, error: '', rows: [], total: 0, more: false })
+  let rsGen = 0
+
+  $effect(() => {
+    const ver = S.meta?.version
+    if (!ver || !S.meta?.files?.rs_paths?.length) { supportedRs = new Set(); return }
+    let cancelled = false
+    getSupportedRsIxSet().then(s => { if (!cancelled) supportedRs = s }).catch(() => {})
+    return () => { cancelled = true }
+  })
+
+  // 切换 IX 时重置 RS 路由筛选与分页
+  $effect(() => {
+    S.ixp?.selected
+    rsFam = 'all'; rsInput = ''; rsApplied = ''; rsPage = 0
+    rsState = { loading: false, error: '', rows: [], total: 0, more: false }
+  })
+
+  // 支持的 IXP 自动加载其 RS 可见路由(分页 + 筛选)
+  $effect(() => {
+    const name = ix?.name
+    const ok = rsSupported
+    const fam = rsFam
+    const qstr = rsApplied
+    const page = rsPage
+    if (!name || !ok) return
+    const gen = ++rsGen
+    const isStale = () => gen !== rsGen
+    rsState = { ...rsState, loading: true, error: '' }
+    loadIxpRsRoutes(name, { fam, query: qstr, page, limit: RS_LIMIT }, isStale).then(res => {
+      if (isStale()) return
+      rsState = { loading: false, error: '', rows: res.rows, total: res.total, more: res.more }
+    }).catch(e => {
+      if (isStale()) return
+      rsState = { loading: false, error: e?.message || t('query_failed'), rows: [], total: 0, more: false }
+    })
+  })
+
+  function submitRsFilter(e) {
+    e?.preventDefault()
+    rsPage = 0
+    rsApplied = rsInput.trim()
+  }
+  function setRsFam(v) {
+    if (rsFam === v) return
+    rsFam = v; rsPage = 0
+  }
+
   onMount(() => { loadIxpList() })   // 只为空态热门 + 顶栏建议预热列表; 不自动选中
 </script>
 
@@ -62,7 +119,7 @@
   {:else if ix}
     <div class="titlebar">
       <div class="tmain">
-        <h2>{#if flagSrc(ix.country)}<img class="flag" src={flagSrc(ix.country)} alt="" />{/if}{ix.name}</h2>
+        <h2>{#if flagSrc(ix.country)}<img class="flag" src={flagSrc(ix.country)} alt="" />{/if}{ix.name}{#if rsSupported}<span class="rs-tag" title={t('ixp_rs_routes')}>RS</span>{/if}</h2>
         <p>{loc(ix)}{#if ix.region_continent} · {ix.region_continent}{/if}</p>
       </div>
       <div class="links">
@@ -114,6 +171,71 @@
           </svelte:element>
         {/each}
       </div>
+    {/if}
+
+    {#if rsSupported}
+      <div class="rshd">
+        <h3 class="dsec"><Fa icon={iPath} /> {t('ixp_rs_routes')} <span class="cc">{rsState.loading && !rsState.total ? '…' : fmt(rsState.total)}</span></h3>
+        <div class="rsctrls">
+          <div class="rsfam" role="radiogroup" aria-label={t('fam_label')}>
+            {#each [['all', t('fam_all')], ['4', 'IPv4'], ['6', 'IPv6']] as [v, lbl]}
+              <button type="button" class:on={rsFam === v} onclick={() => setRsFam(v)}>{lbl}</button>
+            {/each}
+          </div>
+          <form class="mfilter" onsubmit={submitRsFilter}>
+            <Fa icon={iSearch} />
+            <input bind:value={rsInput} placeholder={t('ixp_rs_filter')} />
+          </form>
+          <button type="button" class="rsgo" onclick={() => searchInRoutingByIx(ix.name)} title={t('ixp_rs_open_search')}>
+            <Fa icon={iNodes} /><span>{t('ixp_rs_open_search')}</span>
+          </button>
+        </div>
+      </div>
+      {#if rsState.error}
+        <div class="empty small err">{rsState.error}</div>
+      {:else if rsState.loading && !rsState.rows.length}
+        <div class="rsboot"><Fa icon={iSpinner} spin /> {t('querying')}</div>
+      {:else if rsState.rows.length}
+        <div class="tablewrap rstable" class:dim={rsState.loading}>
+          <table>
+            <thead><tr>
+              <th>{t('col_prefix')}</th>
+              <th>{t('col_origin')}</th>
+              <th>{t('col_loc')}</th>
+              <th>{t('ixp_rs_path')}</th>
+              <th class="num">{t('col_path')}</th>
+            </tr></thead>
+            <tbody>
+              {#each rsState.rows as r (r.pid)}
+                <tr class="mrow" onclick={() => showInsight(r.pid, r.prefix)}>
+                  <td class="mono rspfx">{r.prefix}</td>
+                  <td>
+                    <button type="button" class="asinline" onclick={e => { e.stopPropagation(); showAsn(r.origin_asn) }}>
+                      <AsnTag asn={r.origin_asn} />
+                    </button><OriginStatus rpki={r.rpki} irr={r.irr} />{#if r.n_origins > 1}<span class="badge b-moas mini moas" title={t('moas_note')}>{t('moas')} {r.n_origins}</span>{/if}
+                  </td>
+                  <td class="rsloc">{placeLabel(r.province, r.city, r.cc)}</td>
+                  <td class="rspath"><AsPath prefix={r.prefix} asns={r.rs_asns || []} /></td>
+                  <td class="num mono">{r.n_paths ?? 0}</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+        {#if rsPage > 0 || rsState.more}
+          <div class="rspager">
+            <button type="button" class="pgbtn" disabled={rsPage === 0 || rsState.loading} onclick={() => (rsPage = Math.max(0, rsPage - 1))} aria-label={t('page_prev')}>
+              <Fa icon={iArrowL} /> {t('page_prev')}
+            </button>
+            <span class="pginfo">{t('page_n').replace('{n}', rsPage + 1)} · {fmt(rsState.total)}</span>
+            <button type="button" class="pgbtn" disabled={!rsState.more || rsState.loading} onclick={() => (rsPage += 1)} aria-label={t('page_next')}>
+              {t('page_next')} <Fa icon={iArrowR} />
+            </button>
+          </div>
+        {/if}
+      {:else}
+        <div class="empty small">{t('no_results')}</div>
+      {/if}
     {/if}
 
     <div class="memhd">
@@ -203,6 +325,13 @@
   .tmain { min-width: 0; }
   .titlebar h2 { margin: 0 0 4px; font: 650 19px var(--sans); color: var(--fg); overflow-wrap: anywhere; }
   .titlebar h2 .flag { width: 26px; height: 19.5px; margin-right: 9px; border-radius: 3px; object-fit: cover; vertical-align: -2px; box-shadow: 0 0 0 1px var(--line2); }
+  .rs-tag {
+    display: inline-block; margin-left: 8px; padding: 2px 7px; border-radius: 999px; vertical-align: 2px;
+    font: 700 10px/1.2 var(--mono); letter-spacing: .04em;
+    color: color-mix(in srgb, #9665ef 70%, var(--fg));
+    background: color-mix(in srgb, #9665ef 14%, transparent);
+    border: 1px solid color-mix(in srgb, #9665ef 36%, transparent);
+  }
   .titlebar p { margin: 0; color: var(--muted); font-size: 12.5px; }
   .links { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
   .links a { display: inline-flex; align-items: center; gap: 6px; text-decoration: none; color: var(--link); border: 1px solid var(--line); border-radius: 7px; padding: 5px 9px; font: 600 11.5px var(--sans); white-space: nowrap; }
@@ -269,6 +398,41 @@
   .mlan { color: var(--muted); }
   .tempty { text-align: center; color: var(--muted); font-family: var(--mono); padding: 18px; }
   .badge.mini { padding: 0 5px; font-size: 9.5px; line-height: 1.6; }
+
+  /* ── RS 可见路由区 ── */
+  .rshd { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .rshd .dsec { flex: 1 1 auto; }
+  .rsctrls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+  .rsfam { display: inline-flex; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; background: var(--inbg); height: 30px; }
+  .rsfam button { border: 0; background: transparent; color: var(--muted); padding: 0 9px; font: 600 11px var(--sans); cursor: pointer; }
+  .rsfam button:hover { color: var(--fg); }
+  .rsfam button.on { background: var(--accent-dim); color: var(--accent); }
+  .rsgo {
+    display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border-radius: 7px;
+    border: 1px solid color-mix(in srgb, var(--accent) 36%, var(--line));
+    background: color-mix(in srgb, var(--accent) 8%, var(--inbg));
+    color: var(--accent); font: 600 11.5px var(--sans); cursor: pointer; white-space: nowrap;
+  }
+  .rsgo:hover { border-color: var(--accent); background: var(--accent-dim); }
+  .rsgo :global(svg) { width: 11px; }
+  .rsboot { display: flex; align-items: center; gap: 8px; padding: 18px 8px; color: var(--muted); font: 12px var(--mono); }
+  .rsboot :global(svg) { color: var(--accent); }
+  .rstable { max-height: 440px; transition: opacity .15s; }
+  .rstable.dim { opacity: .55; }
+  .rspfx { color: var(--link); }
+  .rsloc { color: var(--muted); }
+  .rspath { min-width: 200px; }
+  .asinline { background: transparent; border: 0; padding: 0; cursor: pointer; text-align: left; }
+  .moas { margin-left: 5px; }
+  .rspager { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin-top: 8px; font: 12px var(--mono); color: var(--muted); }
+  .pgbtn {
+    display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 10px;
+    border: 1px solid var(--line); border-radius: 6px; background: var(--inbg);
+    color: var(--fg); font: 600 11.5px var(--sans); cursor: pointer;
+  }
+  .pgbtn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+  .pgbtn:disabled { opacity: .4; cursor: default; }
+  .pginfo { font-size: 11.5px; }
 
   @media (max-width: 820px) {
     .titlebar { flex-direction: column; }

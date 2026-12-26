@@ -547,6 +547,113 @@ export async function queryPage({ src, cols, where, order }, limit, offset = 0, 
   }
 }
 
+// 分批扫描 rs_paths(全 GET 预取, 无 HEAD) -> 按 pid 聚合 -> 与 prefixes(分批)联表返回分页结果。
+// 供 AS_PATH 框的 ix:/rs: 搜索及 IXP 详情页「RS 可见路由」共用。
+export async function rsQueryPage({
+  rsFiles, prefixFiles, rsWhere = 'TRUE', cleanPathExpr, prefixWhere = '',
+  prefixCols, order = 'rs_ix_count DESC, n_paths DESC, pid', limit = 100, offset = 0, countTotal = false,
+}, stale, progress) {
+  if (stale?.() || !rsFiles?.length || !prefixFiles?.length) return { rows: [], total: 0 }
+  if (!S.ready) await ensureEngine()
+  if (stale?.()) return { rows: [], total: 0 }
+  const rsUrls = rsFiles.map(f => `${DATA}/parquet/${f}${dv()}`)
+  const pxUrls = prefixFiles.map(f => `${DATA}/parquet/${f}${dv()}`)
+  const totalSteps = rsUrls.length + pxUrls.length
+  let doneSteps = 0
+  progress?.(0, totalSteps)
+
+  const id = ++scanSeq
+  const rawTbl = `rs_raw_${id}`
+  const aggTbl = `rs_agg_${id}`
+  const outTbl = `rs_out_${id}`
+  let rawCreated = false, aggCreated = false, outCreated = false
+  let pending = acquireBatch(rsUrls.slice(0, SCAN_BATCH))
+  try {
+    // 1) 分批读 rs_paths，过滤出命中的 (pid, clean_path, ix, rs_asn, observations)
+    for (let i = 0; i < rsUrls.length; i += SCAN_BATCH) {
+      const { entries, failed } = await pending
+      pending = null
+      try {
+        if (stale?.()) return { rows: [], total: 0 }
+        if (failed) throw failed.reason
+        const next = i + entries.length
+        if (next < rsUrls.length) pending = acquireBatch(rsUrls.slice(next, next + SCAN_BATCH))
+        const local = `read_parquet([${entries.map(e => "'" + e.vname + "'").join(',')}])`
+        const write = rawCreated ? `INSERT INTO ${rawTbl}` : `CREATE TEMP TABLE ${rawTbl} AS`
+        await conn.query(`${write}
+          SELECT pid, (${cleanPathExpr}) AS rs_path, ix, rs_asn, observations
+          FROM ${local}
+          WHERE ${rsWhere}`)
+        rawCreated = true
+        doneSteps = next
+        if (stale?.()) return { rows: [], total: 0 }
+        progress?.(doneSteps, totalSteps)
+      } finally {
+        releaseParquet(entries)
+      }
+    }
+    if (!rawCreated) return { rows: [], total: 0 }
+    // 2) 跨分片按 pid 归并: 保留观测最多的 rs_path + 代表 ix + 命中的独立 IX 列表与计数
+    await conn.query(`
+      CREATE TEMP TABLE ${aggTbl} AS
+      SELECT pid,
+             arg_max(rs_path, observations) AS rs_path,
+             arg_max(ix, observations) AS rs_ix,
+             arg_max(rs_asn, observations) AS rs_asn,
+             count(DISTINCT ix) AS rs_ix_count,
+             string_agg(DISTINCT ix, ', ' ORDER BY ix) AS rs_ixes,
+             sum(observations) AS rs_obs
+      FROM ${rawTbl}
+      GROUP BY pid`)
+    aggCreated = true
+    await conn.query(`DROP TABLE ${rawTbl}`); rawCreated = false
+    const aggCnt = rowsToObjects(await conn.query(`SELECT count(*) AS n FROM ${aggTbl}`))[0]?.n || 0
+    if (!aggCnt) {
+      progress?.(totalSteps, totalSteps)
+      return { rows: [], total: 0 }
+    }
+    // 3) 分批读 prefixes{,_v6} 与 rs_agg 联表，过滤地区/origin/可见度
+    let totalMatched = 0
+    pending = acquireBatch(pxUrls.slice(0, SCAN_BATCH))
+    for (let i = 0; i < pxUrls.length; i += SCAN_BATCH) {
+      const { entries, failed } = await pending
+      pending = null
+      try {
+        if (stale?.()) return { rows: [], total: 0 }
+        if (failed) throw failed.reason
+        const next = i + entries.length
+        if (next < pxUrls.length) pending = acquireBatch(pxUrls.slice(next, next + SCAN_BATCH))
+        const local = `read_parquet([${entries.map(e => "'" + e.vname + "'").join(',')}])`
+        const joinSql = `FROM ${local} p INNER JOIN ${aggTbl} r USING (pid)${prefixWhere ? ' WHERE ' + prefixWhere : ''}`
+        if (countTotal) {
+          const c = rowsToObjects(await conn.query(`SELECT count(*) AS n ${joinSql}`))[0]?.n || 0
+          totalMatched += Number(c)
+        }
+        const write = outCreated ? `INSERT INTO ${outTbl}` : `CREATE TEMP TABLE ${outTbl} AS`
+        await conn.query(`${write}
+          SELECT ${prefixCols}, r.rs_path, r.rs_ix, r.rs_asn, r.rs_ix_count, r.rs_ixes, r.rs_obs
+          ${joinSql}
+          ORDER BY ${order}
+          LIMIT ${offset + limit}`)
+        outCreated = true
+        doneSteps = rsUrls.length + next
+        if (stale?.()) return { rows: [], total: 0 }
+        progress?.(doneSteps, totalSteps)
+      } finally {
+        releaseParquet(entries)
+      }
+    }
+    if (!outCreated) return { rows: [], total: 0 }
+    const rows = rowsToObjects(await conn.query(`SELECT * FROM ${outTbl} ORDER BY ${order} LIMIT ${limit} OFFSET ${offset}`))
+    return { rows, total: countTotal ? totalMatched : rows.length }
+  } finally {
+    if (pending) pending.then(({ entries }) => releaseParquet(entries))
+    if (rawCreated) await conn.query(`DROP TABLE IF EXISTS ${rawTbl}`).catch(() => {})
+    if (aggCreated) await conn.query(`DROP TABLE IF EXISTS ${aggTbl}`).catch(() => {})
+    if (outCreated) await conn.query(`DROP TABLE IF EXISTS ${outTbl}`).catch(() => {})
+  }
+}
+
 // HTTP 不支持 glob -> 用 meta.files 的显式文件清单; 每个 URL 带 ?v=<数据版本> 做缓存失效。
 export const rpList = files => `read_parquet([${(files || []).map(f => `'${DATA}/parquet/${f}${dv()}'`).join(',')}])`
 export const rp = name => rpList((S.meta?.files || {})[name])

@@ -6,6 +6,11 @@ PEER.AS 的功能更新记录。仅记录**面向用户的功能性变更**（�
 Feature-level changelog for PEER.AS. Only **user-facing functional changes** are listed
 (new features, visible behavior changes); pure maintenance/refactors/data refreshes are omitted. Newest first.
 
+## 2026-12-27
+
+- **支持按 IX Route Server 检索路由并在 IXP 页面查看可见路由。** 在 AS_PATH 搜索框中支持 `ix:*`、`ix:<名称>`、`rs:<ASN>` 语法（可与路径及地区条件组合），同时在已采集的 31 家 IXP 详情页直接展示 RS 可见路由表（含前缀、Origin ASN 及从 RS 观测到的路径）。
+  **Added IX Route Server search syntax and RS-observed routes on IXP pages.** Search by `ix:*`, `ix:<name>`, or `rs:<ASN>` in the AS_PATH filter (combinable with path and region filters), and browse RS-observed prefixes, origin ASNs, and RS-visible paths directly on all 31 supported IXP detail pages.
+
 ## 2026-12-26
 
 - **扩展全球采集点与 IX 路由服务器覆盖。** 将欧洲采集点由 `rrc01` 换为 `rrc12`（法兰克福），新增新加坡（`route-views.sg`）、圣保罗（`ix-br2.gru`）与约翰内斯堡（`rrc19`）至 7 个公开全表采集点；同时通过只提取 RS 的辅助源把路由图 IX RS 覆盖扩至 30 家全球主要交换中心（新增 HKIX、LINX、Equinix Ashburn/Chicago/Sydney、DE-CIX NY/ASEAN、France-IX、Netnod、IX Australia、MIX-IT、LOCIX、UAE-IX、SFMIX 等），卡片改用国旗+IX 名多列排布并支持点击跳转 IXP 详情。

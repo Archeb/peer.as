@@ -387,24 +387,68 @@ function _reSource(norm) {
   }
   return re
 }
+// 剥离非透明 RS(如 HKIX AS4635、MIX-IT AS57463)在 AS_PATH 开头垫入的自身 RS ASN；
+// 保留至少末跳，不误伤 RS 自通告前缀。
+export function stripRsAsn(asns, rsAsn) {
+  const a = Array.isArray(asns) ? asns : []
+  const rs = Number(rsAsn)
+  if (!rs || a.length <= 1 || a[0] !== rs) return a
+  let i = 0
+  while (i < a.length - 1 && a[i] === rs) i++
+  return i ? a.slice(i) : a
+}
+
+// SQL 表达式: 对 rs_paths.path_raw 剥离前导非透明 RS ASN(与前端 stripRsAsn 口径一致)。
+export const RS_CLEAN_PATH_SQL = "CASE WHEN length(path_raw) > length(CAST(rs_asn AS VARCHAR)) AND starts_with(path_raw, CAST(rs_asn AS VARCHAR) || ' ') THEN ltrim(regexp_replace(path_raw, '^(' || CAST(rs_asn AS VARCHAR) || ' )+', '')) ELSE path_raw END"
+
 export function parsePathQuery(str) {
-  const raw = (str || '').trim().replace(/->/g, ' ').replace(/,/g, ' ').split(/\s+/).filter(Boolean)
-  const include0 = [], excludes = []
+  const s = (str || '').trim().replace(/->/g, ' ')
+  const raw = s.match(/(?:ix|rs):(?:"[^"]*"|'[^']*'|[^\s,]+)|[^\s,]+/gi) || []
+  const include0 = [], excludes = [], ixTerms = [], rsAsns = []
+  let ixAny = false
   for (const tok of raw) {
+    const ixm = /^ix:(.+)$/i.exec(tok)
+    if (ixm) {
+      const v = ixm[1].replace(/^["']|["']$/g, '').trim()
+      if (!v || v === '*') ixAny = true
+      else {
+        const low = v.toLowerCase()
+        if (!ixTerms.includes(low)) ixTerms.push(low)
+      }
+      continue
+    }
+    const rsm = /^rs:(.+)$/i.exec(tok)
+    if (rsm) {
+      const v = rsm[1].replace(/^["']|["']$/g, '').trim()
+      if (!v || v === '*') ixAny = true
+      else {
+        const nm = /^(?:as)?(\d+)$/i.exec(v)
+        if (nm) {
+          const n = +nm[1]
+          if (!rsAsns.includes(n)) rsAsns.push(n)
+        }
+      }
+      continue
+    }
     if (/^\*+$/.test(tok)) { include0.push('*'); continue }       // 一个或多个 * 都视作任意间隔
     if (/^\?+$/.test(tok)) { for (let i = 0; i < tok.length; i++) include0.push('?'); continue }  // ?? = 两跳
     const ex = /^[!-](\d+)$/.exec(tok); if (ex) { excludes.push(+ex[1]); continue }
-    const m = /^(\d+)$/.exec(tok); if (m) include0.push(+m[1])
+    const m = /^(?:as)?(\d+)$/i.exec(tok); if (m) include0.push(+m[1])
   }
   const norm = _normWild(include0)
   const nums = norm.filter(x => typeof x === 'number')
   const wildcard = norm.some(x => x === '*' || typeof x === 'object')
-  return { include: norm, nums, excludes, wildcard, hasInclude: norm.length > 0, reSource: norm.length ? _reSource(norm) : null }
+  const hasRs = ixAny || ixTerms.length > 0 || rsAsns.length > 0
+  return {
+    include: norm, nums, excludes, wildcard, hasInclude: norm.length > 0,
+    reSource: norm.length ? _reSource(norm) : null,
+    ixAny, ixTerms, rsAsns, hasRs,
+  }
 }
-// 编译查询: 提供 prefix 级快速过滤、单路径加权匹配、单路径 JS 匹配、状态栏摘要。
+// 编译查询: 提供 prefix 级快速过滤、单路径加权匹配、RS 路径匹配、单路径 JS 匹配、状态栏摘要。
 export function compilePathQuery(str) {
   const q = parsePathQuery(str)
-  const empty = !q.hasInclude && !q.excludes.length
+  const empty = !q.hasInclude && !q.excludes.length && !q.hasRs
   const re = q.reSource ? new RegExp(q.reSource) : null
   return {
     ...q, empty,
@@ -416,6 +460,20 @@ export function compilePathQuery(str) {
         : `${col} LIKE ${sqlStr('% ' + q.nums.join(' ') + ' %')}`)
       for (const x of q.excludes) c.push(`${col} NOT LIKE ${sqlStr('% ' + x + ' %')}`)
       return c.length ? c.join(' AND ') : 'TRUE'
+    },
+    // rs_paths 表过滤条件(ix:* / ix:<关键词> / rs:<ASN>)；多个条件之间为 OR。
+    sqlRsCond() {
+      if (!q.hasRs || q.ixAny) return 'TRUE'
+      const parts = []
+      for (const term of q.ixTerms) parts.push(`lower(ix) LIKE ${sqlStr('%' + term + '%')}`)
+      if (q.rsAsns.length === 1) parts.push(`rs_asn = ${q.rsAsns[0]}`)
+      else if (q.rsAsns.length > 1) parts.push(`rs_asn IN (${q.rsAsns.join(',')})`)
+      return parts.length ? `(${parts.join(' OR ')})` : 'TRUE'
+    },
+    // 作用于 rs_paths 规范化后的单条路径(首尾补空格以复用 sqlPathCond)。
+    sqlRsPathCond(cleanExpr = RS_CLEAN_PATH_SQL) {
+      if (!q.hasInclude && !q.excludes.length) return 'TRUE'
+      return this.sqlPathCond(`' ' || (${cleanExpr}) || ' '`)
     },
     // 加权 blob 的每条记录形如 "@n_peers@ path"；筛出匹配路径后解析并汇总其 peer 权重。
     sqlMatchedPeers(pathsCol) {
@@ -452,6 +510,9 @@ export function compilePathQuery(str) {
     // 状态栏可读摘要
     summary() {
       const parts = []
+      if (q.ixAny) parts.push('ix:*')
+      for (const term of q.ixTerms) parts.push(term.includes(' ') ? `ix:"${term}"` : `ix:${term}`)
+      for (const asn of q.rsAsns) parts.push('rs:' + asn)
       if (q.hasInclude) parts.push(q.include.map(t => t === '*' ? '*' : typeof t === 'object' ? '?'.repeat(t.q) : t).join(' '))
       for (const x of q.excludes) parts.push('!' + x)
       return parts.join(' ')

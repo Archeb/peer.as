@@ -12,6 +12,10 @@
     ['1299 ? 4538', '一跳：1299 与 4538 之间正好 1 个 ASN（?? = 2 跳，依此类推）', 'One hop: exactly 1 ASN between 1299 and 4538 (?? = 2, etc.)'],
     ['4538 !174', '排除：含 4538，且整条路径都不经过 174', 'Exclude: contains 4538, and no path transits 174'],
     ['* 9929 * !4837', '组合：经过 9929、且全程不经 4837', 'Combine: transits 9929, never via 4837'],
+    ['ix:*', 'IX RS 可见：任意已采集 IX Route Server 可见的路由', 'IX RS visible: prefixes seen at any collected IX Route Server'],
+    ['ix:hkix', '指定 IX：按名称匹配 IX RS（含空格用引号，如 ix:"DE-CIX Frankfurt"）', 'By IX name: match IX RS by name (quote spaces, e.g. ix:"DE-CIX Frankfurt")'],
+    ['rs:6695', '指定 RS ASN：按 Route Server ASN 筛选（如 DE-CIX AS6695）', 'By RS ASN: filter by Route Server ASN (e.g. DE-CIX AS6695)'],
+    ['ix:hkix 13335', '组合：在 HKIX RS 可见、且 RS 路径经过 13335', 'Combine: visible at HKIX RS with 13335 in the RS path'],
   ]
 </script>
 
@@ -35,10 +39,11 @@
         <li><code>*</code> {zh ? '= 任意间隔（含 0 跳）' : '= any gap (incl. zero hops)'}</li>
         <li><code>?</code> {zh ? '= 正好一跳（可叠加 ??、???）' : '= exactly one hop (stackable ??, ???)'}</li>
         <li><code>!N</code> {zh ? '或 ' : 'or '}<code>-N</code> {zh ? '= 排除经过 ASN N' : '= exclude ASN N'}</li>
+        <li><code>ix:*</code> / <code>ix:名称</code> / <code>rs:ASN</code> {zh ? '= 筛选 IX Route Server 可见路由（可与路径条件组合）' : '= filter prefixes visible via IX Route Servers (combinable with path rules)'}</li>
       </ul>
       <p class="disc">{zh
-        ? '通配/排除只在该前缀已导出的去重路径（每前缀最多 128 条）内判定；序列匹配始终锁定在同一条路径内。结果按匹配路径的 peer 观测占比排序。'
-        : 'Wildcards/exclusions are evaluated over the prefix’s exported distinct paths (up to 128 per prefix); sequence matching always stays within a single path. Results are ranked by the peer-observation share of matching paths.'}</p>
+        ? '通配/排除只在该前缀已导出的去重路径（每前缀最多 192 条）内判定；序列匹配始终锁定在同一条路径内。含 ix:/rs: 时直接查询已采集的 31 家 IXP Route Server 观测路径。'
+        : 'Wildcards/exclusions are evaluated over the prefix’s exported distinct paths (up to 192 per prefix); sequence matching stays within one path. Queries with ix:/rs: search directly over collected IXP Route Server paths.'}</p>
     </div>
   </div>
 {/if}

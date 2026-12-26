@@ -15,7 +15,8 @@
   const DMIT = new URL('./dmit.svg', document.baseURI).href
 
   let hasPath = $derived((S.filters.path || '').trim().length > 0)
-  let weightedPath = $derived(hasPath && !!S.meta?.has_path_weights)
+  let rsMode = $derived(S.rows.some(r => r.rs_path != null))
+  let weightedPath = $derived(hasPath && !rsMode && !!S.meta?.has_path_weights)
   let cols = $derived(4 + (hasPath ? 1 : 0)) // prefix, origin, loc, #path (+seg col always) (+match)
 
   // 渐进式表格渲染: 每次 S.rows 变化只首绘 60 行，滚动接近底部哨兵时再按帧追加 60 行，
@@ -97,7 +98,7 @@
           <th onclick={() => sortRows('city')}>{t('col_loc')} <span class="ar">{arrow('city')}</span></th>
           <th class="num" onclick={() => sortRows('n_paths')}>{t('col_path')} <span class="ar">{arrow('n_paths')}</span></th>
           <th class="nosort">{t('col_seg')}</th>
-          {#if hasPath}<th class:ns={!weightedPath} onclick={() => weightedPath && sortRows('match_ratio')}>{t('col_match')} <span class="ar">{weightedPath ? arrow('match_ratio') : ''}</span></th>{/if}
+          {#if hasPath}<th class:ns={!weightedPath} onclick={() => weightedPath && sortRows('match_ratio')}>{rsMode ? t('col_rs_path') : t('col_match')} <span class="ar">{weightedPath ? arrow('match_ratio') : ''}</span></th>{/if}
         </tr>
       </thead>
       <tbody>
@@ -117,7 +118,10 @@
             <td class="seg">{#if r.segs && r.segs.length}<span class="segn">{r.segs.length}</span>{/if}</td>
             {#if hasPath}
               <td class="match">
-                {#if weightedPath}
+                {#if rsMode && r.rs_path != null}
+                  <span class="rsbadge" title={r.rs_ixes || r.rs_ix}>{r.rs_ix}{#if r.rs_ix_count > 1} <em>+{r.rs_ix_count - 1}</em>{/if}</span>
+                  <AsPath prefix={r.prefix} asns={r.rs_asns || []} />
+                {:else if weightedPath}
                   {#if r._dominant}<span class="star" title={t('match_majority')}><Fa icon={iStar} /></span>{/if}
                   <span class="ratio" title={t('match_hint')}><b>{r.matched_peers ?? 0}</b>/{r.observed_peers ?? 0}</span>
                   <span class="pct">{pct(r)}</span>
@@ -187,6 +191,14 @@
   .np { font-family: var(--mono); }
   .lv { padding: 0 5px; font-size: 9px; }
   .moas { margin-left: 6px; font-size: 9px; padding: 0 5px; cursor: help; }
+  .rsbadge {
+    display: inline-flex; align-items: center; gap: 3px; margin-right: 7px; padding: 1px 6px;
+    border-radius: 5px; font: 600 10px var(--sans); vertical-align: 1px;
+    color: color-mix(in srgb, #9665ef 65%, var(--fg));
+    background: color-mix(in srgb, #9665ef 12%, transparent);
+    border: 1px solid color-mix(in srgb, #9665ef 32%, transparent);
+  }
+  .rsbadge em { font-style: normal; opacity: .8; font-family: var(--mono); }
   .seg .segn {
     font: 600 10px var(--mono); color: var(--muted); background: var(--alt);
     border: 1px solid var(--line); border-radius: 4px; padding: 1px 6px;
