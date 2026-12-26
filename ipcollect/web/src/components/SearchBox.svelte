@@ -15,12 +15,10 @@
   let suggest = $state()
 
   let examples = $derived(SITE === 'dn42'
-    ? (S.lang === 'zh'
-      ? [{ label: 'IP / CIDR', ex: '172.20.0.0/24' }, { label: 'ASN', ex: 'AS4242420000' }, { label: '域名', ex: 'foo.dn42' }]
-      : [{ label: 'IP / CIDR', ex: '172.20.0.0/24' }, { label: 'ASN', ex: 'AS4242420000' }, { label: 'Domain', ex: 'foo.dn42' }])
+    ? ['172.20.0.0/24', 'AS4242420000', 'foo.dn42']
     : (S.lang === 'zh'
-      ? [{ label: 'IP / CIDR', ex: '1.2.3.0/24' }, { label: 'ASN', ex: 'AS4538' }, { label: '域名', ex: 'example.com' }, { label: 'AS Name', ex: 'CHINATELECOM' }]
-      : [{ label: 'IP / CIDR', ex: '1.2.3.0/24' }, { label: 'ASN', ex: 'AS4538' }, { label: 'Domain', ex: 'example.com' }, { label: 'AS Name', ex: 'CLOUDFLARENET' }]))
+      ? ['1.2.3.0/24', 'AS4538', 'example.com', 'CHINATELECOM']
+      : ['1.2.3.0/24', 'AS4538', 'example.com', 'CLOUDFLARENET']))
 </script>
 
 <div class="field big grow sb">

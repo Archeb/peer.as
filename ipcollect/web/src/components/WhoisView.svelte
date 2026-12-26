@@ -105,8 +105,8 @@
   let suggestOpen = $state(false)
   let suggest = $state()
   let examples = $derived(S.lang === 'zh'
-    ? [{ label: 'IP / CIDR', ex: '1.2.3.0/24' }, { label: 'ASN', ex: 'AS4538' }, { label: '域名', ex: 'example.com' }, { label: 'AS Name', ex: 'CHINATELECOM' }]
-    : [{ label: 'IP / CIDR', ex: '1.2.3.0/24' }, { label: 'ASN', ex: 'AS4538' }, { label: 'Domain', ex: 'example.com' }, { label: 'AS Name', ex: 'CLOUDFLARENET' }])
+    ? ['1.2.3.0/24', 'AS4538', 'example.com', 'CHINATELECOM']
+    : ['1.2.3.0/24', 'AS4538', 'example.com', 'CLOUDFLARENET'])
 
   // 「高级搜索」开 -> 任何查询直接进路由分析; 否则简洁 WHOIS(runWhois 内部仍会把 as-set/名称等非 WHOIS 对象转路由)。
   function run(x) { S.advWhois ? openInRouting(x) : runWhois(x) }
