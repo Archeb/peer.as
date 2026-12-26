@@ -1,5 +1,5 @@
 // 共享进度条状态(写 S.busy / S.prog, 仅 Topbar statusline 渲染)。
-// 两处驱动: ① 慢查询(全表 AS_PATH 扫描, queries.js, 字节估算 + 吞吐校准的涓流);
+// 两处驱动: ① 慢查询(AS_PATH 扫描, queries.js, 已处理分片数);
 //          ② 首次引擎加载(db.js initDuck, wasm 下载有真实字节进度 + 各阶段步进)。
 // 二者不会并发(查询必在引擎就绪后)。这里只管「设值 / 收尾淡出」, 推进策略各自实现。
 import { S } from './store.svelte.js'

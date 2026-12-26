@@ -15,8 +15,7 @@ class Store {
   fatal = $state('')                   // 致命错误文案(meta.json / DuckDB 引擎加载失败); 仅路由分析视图显示, 不阻断 WHOIS 视图
   notFound = $state(null)              // { target } —— 路径无法解析为任何已知路由/对象时置(404); App 渲染 NotFound, applyRoute/goHome 清空
   msg = $state('')
-  // 慢查询(全表 AS_PATH 扫描)进度条: DuckDB-WASM 单次 query 无分片进度回调 -> 用 NProgress 式涓流条:
-  // 运行中缓增逼近 0.9(永不到顶), 查询返回时补满 1 再淡出。仅 Topbar statusline 渲染。
+  scanStatus = $state('')              // 独立于引擎初始化/详情消息，显示 AS_PATH 扫描进度
   busy = $state(false)                 // 慢查询进行中(进度条可见)
   prog = $state(0)                     // 进度 0..1
   rows = $state.raw([])                // 当前结果行

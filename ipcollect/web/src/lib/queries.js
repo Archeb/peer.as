@@ -1,7 +1,7 @@
 // 搜索 / insight 逻辑 (从 web_ref/app.js 移植), 结果写入 S。
 import { S } from './store.svelte.js'
 import { t } from './i18n.js'
-import { q, rpList, pathsFileFor, pathsearchFilesForOrigin, pathsearchFilesForOrigins,
+import { q, queryPage, rpList, pathsFileFor, pathsearchFilesForOrigin, pathsearchFilesForOrigins,
   byoriginFilesForOrigin, byoriginFilesForOrigins, originCountsFiles,
   prefixesFilesForRange, irrFilesForRange,
   assetSetFiles, assetSetFilesForKey, assetMemberFilesForKey, assetMemberOfFilesForKey, asnNeighFilesForAsn,
@@ -11,7 +11,7 @@ import { q, rpList, pathsFileFor, pathsearchFilesForOrigin, pathsearchFilesForOr
 import { lookup, presence, keyed, read, matchingPrefixes, matchingPaths } from './light.js'
 import { resolveDns } from './dns.js'
 import { features } from './site.js'
-import { progressBegin, progressSet, progressFinish } from './progress.js'
+import { progressBegin, progressSet, progressFinish, progressAbort } from './progress.js'
 import {
   int2ip, parseSeq, sqlStr, ccLabel, regionName, lowCut, lowCutFor, isLowVis, asnName, classifyQuery,
   asnsMatchingName, compilePathQuery, ip2range, ip6Range, parseBest, placeLabel, classifyRelation, isTier1,
@@ -41,32 +41,29 @@ export function resolveCC(v) {
   return ccMap()[v.toLowerCase()] || (/^[A-Za-z]{2}$/.test(v) ? v.toUpperCase() : null)
 }
 
-// 慢查询进度条(仅全表 AS_PATH 搜索用)。DuckDB-WASM 的单次 query 无分片级进度回调, 但成本主要由
-// **本次扫描的字节数**决定(下载 + LIKE 扫描)。pathsearch 分片体积均匀(实测 v4 均 ~9.2MB / v6 ~7.5MB /
-// 合 ~8.9MB, 构建有上限 cap ~12MB), 故可用「分片数 × 平均片大小」估出本次字节, 再除以学习到的吞吐(MB/s)
-// 得 ETA, 把进度推进到 0.9, 查询返回时补满 1。
-// _mbPerSec 由每次真实 elapsed 反推并 EWMA 校准 —— 首查用粗估, 之后越来越准(二次命中缓存吞吐更高, 自适应)。
-// 注: SHARD_MB 这个常数在估计与校准里同时出现会约掉, 只影响首次冷查的绝对估计与显示的 MB 数;
-//     构建改了分片尺寸也不影响后续估值准度。超出预估仍未返回时进度自然卡 0.9 涓流(NProgress 回退)。
-const SHARD_MB = 9                                        // 实测平均分片大小(MB); cap ~12MB
-let _mbPerSec = 10                                        // 学习到的有效吞吐(下载+扫描), 会被实测校准
-let _progTimer = null, _progT0 = 0, _progMB = SHARD_MB
-function progressStart(shards) {
-  clearInterval(_progTimer)
-  _progMB = Math.max(1, shards || 1) * SHARD_MB
-  _progT0 = performance.now()
-  const eta = _progMB / _mbPerSec * 1000                  // 预估时长(ms)
-  progressBegin()
-  _progTimer = setInterval(() => {
-    progressSet((performance.now() - _progT0) / eta * 0.9)   // 推进到 0.9, 单调
-  }, 100)
+// Keep one window of ranked AS_PATH results, keyed by versioned source and
+// filters. Keep the extra row used to decide whether another page exists.
+let lastPathPage
+const PATH_WINDOW = 5000
+async function pathPage(table, limit, off, stale, report) {
+  const key = JSON.stringify(table)
+  const hit = lastPathPage
+  if (hit?.key === key && off >= hit.off &&
+      (hit.complete || off + limit <= hit.off + hit.rows.length)) {
+    return hit.rows.slice(off - hit.off, off - hit.off + limit)
+  }
+  if (limit > PATH_WINDOW + 1) return queryPage(table, limit, off, stale, report)
+  const rows = await queryPage(table, PATH_WINDOW + 1, off, stale, report)
+  if (!stale()) lastPathPage = { key, off, rows, complete: rows.length <= PATH_WINDOW }
+  return rows.slice(0, limit)
 }
-function progressDone() {
-  clearInterval(_progTimer); _progTimer = null
-  if (!S.busy) return
-  const mbps = _progMB / ((performance.now() - _progT0) / 1000)
-  if (mbps > 0.5 && mbps < 500) _mbPerSec = _mbPerSec * 0.7 + mbps * 0.3   // EWMA 校准(滤掉异常值)
-  progressFinish()
+
+// A newer search supersedes a pending scan. Ignore stale progress and results.
+let searchGen = 0
+function cancelSearch() {
+  searchGen++
+  S.scanStatus = ''
+  if (S.ready && S.busy) progressAbort()
 }
 
 let _timer = null
@@ -84,6 +81,9 @@ export function searchNow() { clearTimeout(_timer); runSearch() }
 
 export async function runSearch(keepPage = false, { forceOpenAsn = false } = {}) {
   if (!S.meta) return
+  cancelSearch()
+  const gen = searchGen
+  const stale = () => gen !== searchGen
   if (!keepPage) S.page = 0          // 新搜索归首页; 翻页(gotoPage)调 runSearch(true) 保留 S.page
   _tableQuery = null                 // 默认清空; 仅 global/country/subnet 分支重新缓存
   const f = S.filters
@@ -164,7 +164,7 @@ export async function runSearch(keepPage = false, { forceOpenAsn = false } = {})
   const statSel = (S.meta?.has_rpki ? ' rpki,' : '') + (S.meta?.has_irr ? ' irr,' : '')
   const w = []
   let originFiles
-  let fromExpr, cols, isGlobal = false, shardCount = 0   // shardCount: 全表 AS_PATH 扫描的分片数(进度条预估用)
+  let fromExpr, cols, isGlobal = false
   if (cc) {
     // 国家视图: v4 + v6 geo working-set 一起读(schema 一致, segs 均为 CIDR 串列表), 显示层合并。
     // 受 family 单选(f.fam: all/4/6)约束: byFam 只留对应 family 的分片。
@@ -173,7 +173,9 @@ export async function runSearch(keepPage = false, { forceOpenAsn = false } = {})
     fromExpr = rpList(geoFiles)
     cols = `pid, prefix, city, province, plen, origin_asn,${statSel}${moasCol} n_paths, segs, best_path`
     if (city) {
+      if (hasPath) S.scanStatus = t('querying')
       const cities = S.cities || S.meta?.cities || await ensureCities()
+      if (stale()) return
       if (cities?.[cc]) w.push(`city = ${sqlStr(city)}`)
     }
   } else {
@@ -198,7 +200,6 @@ export async function runSearch(keepPage = false, { forceOpenAsn = false } = {})
     if (useBy) originFiles = psFiles
     fromExpr = rpList(psFiles)
     cols = `pid, prefix, cc, origin_asn,${statSel}${moasCol} n_paths, best_path`
-    shardCount = psFiles.length
   }
   // 新数据按「所有匹配路径的 peer 观测权重 / 本前缀导出观测权重」判断主导性。不能用某一条
   // 完整代表路径代替全球 peer 分布：不同观察者的左侧 AS 天然会把同一主流走廊拆成许多路径。
@@ -220,36 +221,50 @@ export async function runSearch(keepPage = false, { forceOpenAsn = false } = {})
   // 低可见阈值按 family 取(结果可能混 v4+v6): prefix 含 ':' 用 v6 阈值, 否则 v4。
   if (!inclLow) w.push(`n_paths >= (CASE WHEN prefix LIKE '%:%' THEN ${Math.ceil(lowCutFor(true))} ELSE ${Math.ceil(lowCutFor(false))} END)`)
   const bestExpr = !weightedPath && pq.sqlBest('best_path')
-  const order = weightedPath
+  const ranking = weightedPath
     ? 'matched_peers::DOUBLE / NULLIF(observed_peers, 0) DESC, matched_peers DESC, n_paths DESC'
     : (bestExpr ? `(${bestExpr}) DESC, ` : '') + 'n_paths DESC'
-  const where = w.length ? w.join(' AND ') : ''
+  // Stable tie breaks keep equal scores on the same page across batch boundaries.
+  const order = hasPath || cc ? ranking + (cc ? ', pid, city, province' : ', pid') : ranking
+  const where = w.join(' AND ')
   const off = (S.page || 0) * limit
-  const sql = `SELECT ${cols} FROM ${fromExpr} ${where ? 'WHERE ' + where : ''} ORDER BY ${order} LIMIT ${limit + 1}${off ? ` OFFSET ${off}` : ''}`
-  _tableQuery = { src: fromExpr, where, cols, order, cc: cc || '' }   // 供导出复用
-
-  const slow = isGlobal && hasPath          // 全表 AS_PATH 扫描: 唯一需要顶部进度条的慢操作
-  // 首次 SQL 搜索先完成引擎初始化，避免下载进度覆盖 AS_PATH 扫描进度。
-  if (!originFiles && !S.ready) {
-    try { await ensureEngine() } catch { return }
+  const table = { src: fromExpr, where, cols, order, cc: cc || '', ranked: true }
+  const report = (done, total) => {
+    if (stale()) return
+    S.scanStatus = `${t('scanning_path')} · ${done}/${total}`
+    progressSet(done / total)
   }
-  S.msg = slow ? `${t('searching_global')} · ~${Math.round(shardCount * SHARD_MB)} MB` : t('querying')
-  if (slow) progressStart(shardCount); else S.busy = true   // 普通查询: 状态行只转圈, 不显示进度条
   let rows
   try {
+    if (hasPath) S.scanStatus = S.ready ? t('scanning_path') : t('preparing_path')
+    // Finish the engine download before starting the scan's progress bar.
+    if (!originFiles && !S.ready) await ensureEngine()
+    if (stale()) return
+    S.msg = t('querying')
+    if (hasPath) progressBegin()
+    else S.busy = true
+    const sqlPage = () => hasPath
+      ? pathPage(table, limit + 1, off, stale, report)
+      : queryPage(table, limit + 1, off, stale)
     rows = originFiles ? await lookup(async () => {
       const all = await originRows(originFiles, boxAsn ?? originAsns.map(Number))
       return all.filter(r => inclLow || r.n_paths >= Math.ceil(lowCutFor(r.prefix.includes(':'))))
         .slice(off, off + limit + 1)
-    }, () => q(sql)) : await q(sql)
-  }
-  catch (e) {
-    if (slow) progressDone(); else S.busy = false
+    }, sqlPage, stale) : await sqlPage()
+    if (stale()) return
+    _tableQuery = table
+  } catch (e) {
+    if (stale()) return
     S.rows = []; S.msg = `${t('query_failed')}: ${e.message}`
     if (deferredAsnGen != null && deferredAsnGen === _detailGen) showAsn(boxAsn, { gen: deferredAsnGen })
     return
+  } finally {
+    if (!stale()) {
+      S.scanStatus = ''
+      if (hasPath && rows) progressFinish()
+      else progressAbort()
+    }
   }
-  if (slow) progressDone(); else S.busy = false
   const more = rows.length > limit; if (more) rows = rows.slice(0, limit)
   S.more = more
   rows.forEach(r => {
@@ -1110,6 +1125,7 @@ export function clearDetail() { closeDetailState() }
 
 // 点 LOGO 回首页。peeras: WHOIS 首页(/); dn42(无 whoisView): 路由分析干净落地页(/)。均清详情/筛选/结果。
 export function goHome() {
+  cancelSearch()
   closeDetailState()
   S.notFound = null         // 离开 404
   S.probeExpanded = false   // 回首页复位「你的接入」摊开网格
@@ -1122,6 +1138,7 @@ export function goHome() {
 // 「IP 探测」专用视图(= WHOIS 首页 + 卡片摊开网格, URL /probe)。侧栏/移动菜单入口指向它。
 // 复位到干净首页(同 goHome), 但摊开「你的接入」网格 + 落 /probe URL(可深链/前进后退)。
 export function openProbe() {
+  cancelSearch()
   closeDetailState()
   Object.assign(S.filters, { cc: '', city: '', person: '', path: '', origin: '', ip: '', limit: 500, incllow: true, fam: 'all' })
   S.dns = null; S.asset = null; S.rows = []; S.msg = ''
@@ -1145,6 +1162,7 @@ export function openTrace() { setView('trace') }
 // 不整页刷新、也不动 URL(URL 仍是被钉住的 /<asn>, 主区 IXP 为临时浏览面; 刷新回落到 ASN 详情)。移动端无
 // 左右分栏、详情为全屏浮层, 故 keepDetail 在窄屏降级为原「替换」行为(否则 IXP 会被全屏详情盖住看不见)。
 export async function openIxpBrowser(ixId = null, { keepDetail = false } = {}) {
+  cancelSearch()
   const keep = keepDetail && !isMobileViewport()
   if (!keep) closeDetailState()
   S.view = 'routing'
@@ -1278,7 +1296,10 @@ export async function exportCsv(keys) {
   if (!defs.length) return { ok: false }
   const { src, where, cols, order } = _tableQuery
   let rows
-  try { rows = await q(`SELECT ${cols} FROM ${src} ${where ? 'WHERE ' + where : ''} ORDER BY ${order} LIMIT ${EXPORT_CAP}`) }
+  try {
+    rows = _tableQuery.ranked ? await queryPage(_tableQuery, EXPORT_CAP)
+      : await q(`SELECT ${cols} FROM ${src} ${where ? 'WHERE ' + where : ''} ORDER BY ${order} LIMIT ${EXPORT_CAP}`)
+  }
   catch (e) { return { ok: false, error: e.message } }
   const head = defs.map(c => csvEsc(c.label)).join(',')
   const body = rows.map(r => defs.map(c => csvEsc(c.val(r))).join(',')).join('\n')
@@ -1293,6 +1314,7 @@ export async function exportCsv(keys) {
 
 // 顶层视图切换(侧栏 / 移动菜单)。各视图保留自身 S 状态, 仅翻 S.view + 还原对应 URL(入历史栈, 可前进/后退)。
 export function setView(v) {
+  if (v !== S.view) cancelSearch()
   S.notFound = null   // 切视图(侧栏/移动菜单)离开 404
   if (v === 'whois') {
     nextDetailGen()
@@ -1397,6 +1419,7 @@ export function isNotFoundPath() {
 
 // 解析 URL(路径 /<asn|prefix> 或 ?q=<词>)并渲染。initial=首次加载(种 history.state.idx); 否则 popstate。
 export async function applyRoute({ initial = false } = {}) {
+  cancelSearch()
   _suppressUrl = true
   try {
     if (initial && history.state?.idx == null) history.replaceState({ idx: 0 }, '', location.pathname + location.search)

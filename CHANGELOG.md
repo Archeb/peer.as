@@ -8,6 +8,9 @@ Feature-level changelog for PEER.AS. Only **user-facing functional changes** are
 
 ## 2026-12-26
 
+- AS_PATH 搜索会显示已扫描的分片数。浏览器分批并行下载分片，翻阅最近一次搜索的前 5,000 条结果时可复用缓存。
+  AS_PATH searches show how many shards have been scanned. The browser fetches shards in parallel batches and caches up to 5,000 results for paging.
+
 - 打开 BGP 观测页、搜索网络名称、查看 AS-SET 和浏览 IXP 列表时，默认使用轻量查询，无需等待完整引擎启动。
   BGP Insight, network name searches, AS-SET views and the IXP list now open without waiting for the full query engine.
 

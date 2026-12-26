@@ -364,8 +364,7 @@ async function selfHostExtBroken(repo, variant) {
 //   1) 浏览器 fetch() 并行拉取所有未命中分片(带 ?v= 命中 HTTP immutable 磁盘缓存, 零 HEAD);
 //   2) registerFileBuffer 注册为本地虚拟名(pq_N.parquet) -> DuckDB 直接内存读, 零 XHR/HEAD;
 //   3) 带活跃引用计数(refs)与字节/文件数上限的 LRU 淘汰(dropFile 释放 WASM 堆内存)。
-// 大规模全表扫描(如 pathsearch 40+ 分片 ~400MB)超过阈值时跳过内存缓存, 直接走 DuckDB 原生
-// forceFullHttpReads 流式读取, 避免撑爆 WASM 内存。
+// 排序分页和导出由 queryPage 分批处理，避免直接传 URL 给 DuckDB 触发逐片 HEAD。
 const PQ_PREFETCH_MAX_FILES = 12
 const PQ_CACHE_MAX_BYTES = 80 * 1024 * 1024
 const PQ_CACHE_MAX_FILES = 32
@@ -478,14 +477,10 @@ export async function q(sql, isStale) {
   if (!urls.length || urls.length > PQ_PREFETCH_MAX_FILES) {
     return rowsToObjects(await conn.query(sql))
   }
-  const acquired = []
+  const { entries: acquired, failed } = await acquireBatch(urls)
   try {
-    const map = new Map()
-    await Promise.all(urls.map(async u => {
-      const e = await acquireParquet(u)
-      acquired.push(e)
-      map.set(u, e.vname)
-    }))
+    if (failed) throw failed.reason
+    const map = new Map(acquired.map(e => [e.url, e.vname]))
     if (isStale?.()) return []
     const rewritten = sql.replace(PQ_LIST_RE, m =>
       m.replace(PQ_URL_RE, (_, u) => map.has(u) ? `'${map.get(u)}'` : `'${u}'`)
@@ -493,6 +488,62 @@ export async function q(sql, isStale) {
     return rowsToObjects(await conn.query(rewritten))
   } finally {
     if (acquired.length) releaseParquet(acquired)
+  }
+}
+
+// Always wait for sibling fetches before releasing their references, including
+// on failure. A pending batch may finish while the worker scans the last one.
+async function acquireBatch(urls) {
+  const parts = await Promise.allSettled(urls.map(acquireParquet))
+  const entries = parts.filter(p => p.status === 'fulfilled').map(p => p.value)
+  const failed = parts.find(p => p.status === 'rejected')
+  return { entries, failed }
+}
+
+// Filter and rank each batch in DuckDB, keeping only its first offset + limit
+// rows. A row below that cut cannot make the global page. Never apply OFFSET
+// inside a batch. Only projected columns reach the temporary table, not blobs.
+let scanSeq = 0
+const SCAN_BATCH = 4
+export async function queryPage({ src, cols, where, order }, limit, offset = 0, stale, progress) {
+  if (stale?.()) return []
+  const urls = extractParquetUrls(src)
+  const select = from => `SELECT ${cols} FROM ${from} ${where ? 'WHERE ' + where : ''} ORDER BY ${order}`
+  const page = `LIMIT ${limit} OFFSET ${offset}`
+  progress?.(0, urls.length)
+  if (urls.length <= SCAN_BATCH) {
+    const rows = await q(`${select(src)} ${page}`, stale)
+    if (!stale?.()) progress?.(urls.length, urls.length)
+    return rows
+  }
+  if (!S.ready) await ensureEngine()
+  if (stale?.()) return []
+  const table = `scan_hits_${++scanSeq}`
+  let pending = acquireBatch(urls.slice(0, SCAN_BATCH))
+  let created = false
+  try {
+    for (let i = 0; i < urls.length; i += SCAN_BATCH) {
+      const { entries, failed } = await pending
+      pending = null
+      try {
+        if (stale?.()) return []
+        if (failed) throw failed.reason
+        const next = i + entries.length
+        if (next < urls.length) pending = acquireBatch(urls.slice(next, next + SCAN_BATCH))
+        const local = `read_parquet([${entries.map(e => "'" + e.vname + "'").join(',')}])`
+        const write = created ? `INSERT INTO ${table}` : `CREATE TEMP TABLE ${table} AS`
+        await conn.query(`${write} ${select(local)} LIMIT ${offset + limit}`)
+        created = true
+        if (stale?.()) return []
+        progress?.(next, urls.length)
+      } finally {
+        releaseParquet(entries)
+      }
+    }
+    return rowsToObjects(await conn.query(`SELECT * FROM ${table} ORDER BY ${order} ${page}`))
+  } finally {
+    if (pending) pending.then(({ entries }) => releaseParquet(entries))
+    if (created) await conn.query(`DROP TABLE ${table}`)
   }
 }
 

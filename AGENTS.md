@@ -50,6 +50,8 @@
 
 - **前端双引擎**：首页、IP/前缀、ASN 详情和跟踪 IP 查询走 `light.js` → `parquet.worker.js` / `parquet-reader.js`（hyparquet + fzstd）。先筛索引列，再解码命中行组，IPv6 用 CIDR 和 BigInt 复核。复用 `db.js` 的文件裁剪、版本、镜像回退与浏览器 HTTP 缓存。打开 BGP 观测（/advanced、菜单）、IXP 列表和 AS-SET 不预载 DuckDB。执行 AS_PATH 搜索、国家/城市数据集扫描、IXP 详情联表、批量导出、超大范围及轻量读取异常才加载 DuckDB 和 Parquet 扩展。共享元数据和 ASN 名称由 `ensureMeta/ensureBasic` 提供，`S.ready` 仅表示 DuckDB 就绪。
 
+- **AS_PATH 搜索**：`db.js` 的 `queryPage` 分批并行 GET、注册本地分片，逐批保留全局分页所需的候选行，最终统一排序、分页。不可把全表分片 URL 数组直接交给 DuckDB（会逐片 HEAD）。配合本地全量数据和 `./ipc serve` 运行 `node ipcollect/web/test-path-search.mjs` 验证进度、请求与翻页。
+
 ### 数据表（工作库 `ipcollect.duckdb`）
 
 `obs`（ingest 中间观测，finalize 后可弃）· `pathobs`（pid + 去重 AS_PATH + n_peers）· `prefix`（每前缀 + ip_start/end + 代表 origin + n_origins + n_paths）· `geo`（非重叠区间 + cc/省/市）· `country_dim`/`asn_dim`/`meta`。
