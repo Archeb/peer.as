@@ -341,7 +341,17 @@
     const v6 = rec.prefix?.includes(':')
     const tierPaths = (rec.paths || []).filter(p => p.asns?.some(a => isTier1(a, v6)))
     const raw = [...tierPaths, ...rsPaths]
-    const visiblePath = p => p.feed ? p.asns : truncToTier1(rawOf(p), v6)
+    // 非透明 RS(如 HKIX AS4635、MIX-IT AS57463)会在 AS_PATH 开头垫入自身 RS ASN；
+    // 路由图中 RS 卡片本身已代表该 RS，展示层剥离前导 RS ASN(保留至少末跳，不误伤 RS 自通告前缀)。
+    const stripRsAsn = p => {
+      const a = p.asns || []
+      const rs = p.feed?.asn
+      if (!rs || a.length <= 1 || a[0] !== rs) return a
+      let i = 0
+      while (i < a.length - 1 && a[i] === rs) i++
+      return i ? a.slice(i) : a
+    }
+    const visiblePath = p => p.feed ? stripRsAsn(p) : truncToTier1(rawOf(p), v6)
     // A matching raw path already includes the RS peer in its aggregate.
     // Only the part beyond the first Tier-1 can add weight to the existing graph.
     const covered = new Map()
