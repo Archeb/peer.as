@@ -49,7 +49,11 @@
     if (S.mode === 'asset') return 'AsSetView'
     return null
   })
-  $effect(() => { if (neededView) ensureView(neededView) })
+  $effect(() => {
+    if (neededView) ensureView(neededView)
+    // 首次打开或站内切回首页时立即并行加载引擎，不阻塞 WHOIS 渲染。
+    if (neededView === 'WhoisView') ensureEngine().catch(() => {})
+  })
   $effect(() => { if (S.about) ensureView('AboutModal') })
   $effect(() => { if (S.changelog) ensureView('ChangelogModal') })
   $effect(() => { if (S.pathHelp) ensureView('PathHelpModal') })
@@ -207,7 +211,7 @@
 
     // /trace 同理: 全球路由跟踪是纯前端可视化(globalping MTR), 不依赖引擎/meta。直接深开 /trace 时
     // 也立刻**同步**切到 trace 视图渲染, 否则首帧会落在「路由分析·正在加载查询引擎」boot 闪屏;
-    // 引擎随后在下面空闲时静默后台预载(与首页一致)。
+    // 引擎随后在下面空闲时静默后台预载。
     const traceLanding = initTrace
     if (traceLanding) { ensureView('RouteTraceView'); S.view = 'trace'; S.loading = false; applyRoute({ initial: true }) }
 
@@ -241,13 +245,11 @@
       finally { routeBooting = false; reserveDetail = false }
     }
 
-    // 落地在 WHOIS 首页 / trace 视图时, 不在首屏关键路径上拉 34MB DuckDB 引擎:
-    // 等首屏绘制与交互窗口稳定后(1.8s + requestIdleCallback), 再静默后台预载(ensureEngine 幂等),
-    // 既保持首页冷启动轻量、零长任务, 又让停留片刻后卡片富集与地球路由自然浮现、切路由分析无感秒开。
-    if ((S.view === 'whois' || S.view === 'trace') && S.meta) {
+    // /trace 不依赖引擎，保留空闲预载。
+    if (S.view === 'trace' && S.meta) {
       const idle = window.requestIdleCallback || (cb => setTimeout(cb, 0))
       setTimeout(() => {
-        if (!S.ready && (S.view === 'whois' || S.view === 'trace') && S.meta) {
+        if (!S.ready && S.view === 'trace' && S.meta) {
           idle(() => ensureEngine().catch(() => {}), { timeout: 2000 })
         }
       }, 1800)

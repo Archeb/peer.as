@@ -266,9 +266,9 @@ export function ensureCities() {
 }
 
 // 惰性初始化「路由分析」引擎: DuckDB-WASM(34MB+) + 全量 ASN 名(~1MB)/org 表。
-// **WHOIS 视图不需要引擎**(纯 RDAP/网络), 故直开 /whois 不加载; 切到路由分析(或路由 URL)时才调。
+// WHOIS 查询本身不依赖引擎，首页并行预载供探测卡片和地球路由使用。
 // 幂等: 缓存 promise, 只跑一次; 成功置 S.ready, 失败置 S.fatal 并重置(允许后续重试)。
-// 先 await ensureMeta(): version 决定 ?v=, 且 ready 之后的查询要靠 meta.files 取文件清单(否则空文件清单误报无覆盖)。
+// 与引擎并行加载 meta: version 决定 ?v=, 且 ready 之后的查询要靠 meta.files 取文件清单(否则空文件清单误报无覆盖)。
 let _enginePromise = null
 export function ensureEngine() {
   if (_enginePromise) return _enginePromise

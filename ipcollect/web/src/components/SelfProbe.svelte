@@ -87,7 +87,7 @@
 
   // onSource(ip, source): 每个端点每看到一次出口 IP 就回调(带来源品牌名)。提到组件作用域,
   // 让首页最小探测与(点开后的)完整探测共用同一汇入口。
-  //  · 新 IP → 立刻插卡; 仅当引擎已就绪或用户已展开探测时立刻富集, 否则待首屏空闲窗口再补(不抢跑 34MB WASM);
+  //  · 新 IP → 立刻插卡; 仅当引擎已就绪或用户已展开探测时立刻富集, 否则等引擎就绪后再补;
   //  · 已有该 IP → 只把来源累加进 sources(展开详情显示"来源 +N")。
   const onSource = (ip, src) => {                                // src = { name, host }
     const fi = ip.includes(':') ? 1 : 0
@@ -127,22 +127,7 @@
     maybeSettle()
   }
 
-  onMount(() => {
-    runHomeProbe()                 // 首页: 永远只跑最小探测(不触发 WASM)
-    // 首屏空闲窗口兜底: 若 App 空闲预载未触发, 2s 后在空闲期自动富集首页卡片
-    let idleId = 0
-    const idleTimer = setTimeout(() => {
-      const run = () => {
-        if (!S.whois.kind && (S.probePinned || S.probeExpanded) && S.meta) enrichAllPending()
-      }
-      if (typeof requestIdleCallback === 'function') idleId = requestIdleCallback(run, { timeout: 2000 })
-      else run()
-    }, 2000)
-    return () => {
-      clearTimeout(idleTimer)
-      if (idleId && typeof cancelIdleCallback === 'function') cancelIdleCallback(idleId)
-    }
-  })
+  onMount(() => { runHomeProbe() })
   // 引擎就绪(S.ready)或用户展开探测(S.probeExpanded)时立即富集全部待补卡片。
   $effect(() => { if (S.probeExpanded) untrack(() => runFullProbe()) })
   $effect(() => {
