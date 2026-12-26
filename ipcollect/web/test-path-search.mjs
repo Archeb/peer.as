@@ -17,7 +17,8 @@ try {
     }
   })
   await page.goto(new URL('/advanced?lang=en', base).href, { waitUntil: 'domcontentloaded' })
-  await page.waitForSelector('.topbar .sb input')
+  // The SSR snapshot keeps the app inert until the route is interactive.
+  await page.waitForSelector('#app:not([inert]) .topbar .sb input')
   const fields = await page.$$('.secondary .field input')
   await fields.at(-1).type('1299 13335')
   await page.keyboard.press('Enter')
