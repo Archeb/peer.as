@@ -2,6 +2,7 @@
 // removes #seo-shell when the requested interactive view is ready.
 // Unsupported routes and unavailable datasets fall back to the static SPA.
 
+import { googleTag } from './google-tag.js'
 import { render } from 'svelte/server'
 import AsnSeo from './AsnSeo.svelte'
 import AssetSeo from './AssetSeo.svelte'
@@ -371,7 +372,7 @@ function netDoc(lang, title, desc, canonical, bodyInner) {
     `<link rel="alternate" hreflang="x-default" href="${esc(canonical)}"/>` +
     `<meta property="og:title" content="${esc(title)}"/><meta property="og:description" content="${esc(desc)}"/>` +
     `<meta property="og:url" content="${esc(canonical)}"/>` +
-    `<style>${NET_CSS}</style></head><body><div class="wrap">${bodyInner}` +
+    `${googleTag}<style>${NET_CSS}</style></head><body><div class="wrap">${bodyInner}` +
     `<footer><a href="/${lang === 'en' ? '?lang=en' : ''}">← ${lang === 'zh' ? '回到 PEER.AS 首页' : 'Back to PEER.AS'}</a></footer>` +
     `</div></body></html>`
 }
