@@ -40,6 +40,7 @@ export {
   faInfinity as iInfinity,
   faCheck as iCheck,
   faCircleNodes as iNodes,
+  faPaperPlane as iPaperPlane,
   faSpinner as iSpinner,
   faEraser as iClear,
   faCodeBranch as iRepo,

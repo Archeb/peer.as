@@ -11,7 +11,7 @@
   import { features } from '../lib/site.js'
   import { regionName, asnName } from '../lib/bgp.js'
   import { fetchTrace, ccLatLon } from '../lib/geo.js'
-  import { iSearch, iClose, iNodes } from '../lib/icons.js'
+  import { iSearch, iClose, iNodes, iPaperPlane } from '../lib/icons.js'
   import { tapLogo } from '../lib/ui.js'
   import MobileBar from './MobileBar.svelte'
   import SearchSuggest from './SearchSuggest.svelte'
@@ -180,7 +180,7 @@
           {#if detailTarget}
             <button class="explore-corner" onclick={() => openInRouting(detailTarget)}
                     title={t('wv_explore_hint')} aria-label={t('wv_explore')}>
-              <Fa icon={iNodes} /><span>{t('wv_explore')}</span>
+              <Fa icon={iPaperPlane} /><span>{t('wv_explore')}</span>
             </button>
           {/if}
           <DetailBody />
@@ -363,7 +363,7 @@
     background: var(--panel); border: 1px solid var(--line); border-radius: 16px;
     box-shadow: 0 24px 60px -34px rgba(0,0,0,.6);
   }
-  .detail-inline :global(h2) { padding-right: 112px; }
+  .detail-inline :global(h2) { padding-right: 86px; }
   .explore-corner {
     position: absolute; top: 0; right: 0; z-index: 4;
     display: inline-flex; align-items: center; gap: 6px;
