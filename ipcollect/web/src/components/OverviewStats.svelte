@@ -53,10 +53,6 @@
 </script>
 
 <section class="ov" class:prompt>
-  {#if prompt}
-    <p class="hint">{t('ov_hint')}</p>
-  {/if}
-
   <div class="metrics">
     {#each metrics as m}
       <div class="metric">
@@ -147,8 +143,6 @@
   .foot span { display: inline-flex; align-items: center; gap: 5px; }
   .foot :global(svg) { width: 10px; opacity: .8; }
   .foot .sep { opacity: .5; }
-
-  .hint { margin: 0 0 18px; font: 13px var(--sans); color: var(--muted); text-align: center; }
 
   /* idle hero 框定 */
   .ov.prompt { width: min(620px, 100%); margin: 40px auto 0; padding: 0 8px; }

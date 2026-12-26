@@ -18,6 +18,7 @@
   import DetailBody from './DetailBody.svelte'
   import Doodle from './Doodle.svelte'
   import SelfProbe from './SelfProbe.svelte'
+  import PlaceholderRoll from './PlaceholderRoll.svelte'
   import logoBig from '../assets/peeras-ba-hero.png'
 
   // ── 首页 3D 地球 doodle(纯装饰)──────────────────────────────────
@@ -103,6 +104,9 @@
   // 搜索建议下拉(与顶栏 SearchBox 共用 SearchSuggest): 本地开关 + 组件引用(转发键盘)。
   let suggestOpen = $state(false)
   let suggest = $state()
+  let examples = $derived(S.lang === 'zh'
+    ? [{ label: 'IP / CIDR', ex: '1.2.3.0/24' }, { label: 'ASN', ex: 'AS4538' }, { label: '域名', ex: 'example.com' }, { label: 'AS Name', ex: 'CHINATELECOM' }]
+    : [{ label: 'IP / CIDR', ex: '1.2.3.0/24' }, { label: 'ASN', ex: 'AS4538' }, { label: 'Domain', ex: 'example.com' }, { label: 'AS Name', ex: 'CLOUDFLARENET' }])
 
   // 「高级搜索」开 -> 任何查询直接进路由分析; 否则简洁 WHOIS(runWhois 内部仍会把 as-set/名称等非 WHOIS 对象转路由)。
   function run(x) { S.advWhois ? openInRouting(x) : runWhois(x) }
@@ -134,21 +138,23 @@
 
       <form class="console" onsubmit={submit}>
         <!-- textarea(非 input): 彻底避免 1Password 等把它当密码框。rows=1 + 拦 Enter, 行为同单行 input -->
-        <textarea
-          bind:this={inputEl}
-          class="cmd"
-          rows="1"
-          name="q"
-          bind:value={box}
-          placeholder={t('wv_ph')}
-          spellcheck="false" autocapitalize="off" autocorrect="off" autocomplete="off"
-          aria-label="WHOIS" data-1p-ignore data-lpignore="true"
-          role="combobox" aria-expanded={suggestOpen} aria-controls="sb-drop" aria-autocomplete="list"
-          onfocus={() => (suggestOpen = true)}
-          onblur={() => setTimeout(() => (suggestOpen = false), 150)}
-          onkeydown={(e) => suggest?.keydown(e)}
-          oninput={() => { suggestOpen = true; if (box.includes('\n')) box = box.replace(/\n/g, '') }}
-        ></textarea>
+        <div class="cmdwrap">
+          <textarea
+            bind:this={inputEl}
+            class="cmd"
+            rows="1"
+            name="q"
+            bind:value={box}
+            spellcheck="false" autocapitalize="off" autocorrect="off" autocomplete="off"
+            aria-label={t('wv_ph')} data-1p-ignore data-lpignore="true"
+            role="combobox" aria-expanded={suggestOpen} aria-controls="sb-drop" aria-autocomplete="list"
+            onfocus={() => (suggestOpen = true)}
+            onblur={() => setTimeout(() => (suggestOpen = false), 150)}
+            onkeydown={(e) => suggest?.keydown(e)}
+            oninput={() => { suggestOpen = true; if (box.includes('\n')) box = box.replace(/\n/g, '') }}
+          ></textarea>
+          <PlaceholderRoll items={examples} show={!box} />
+        </div>
         {#if box}
           <button type="button" class="clear" onclick={clearBox} aria-label="清除" title="清除"><Fa icon={iClose} /></button>
         {/if}
@@ -314,15 +320,14 @@
   }
   .console:focus-within { border-color: var(--accent); box-shadow: 0 0 0 4px var(--accent-dim), 0 14px 40px -22px rgba(0,0,0,.55); }
   /* textarea 当单行用: 固定一行高、不换行、无 resize 拖拽角、无滚动条 */
+  .cmdwrap { position: relative; flex: 1; min-width: 0; height: 24px; display: flex; align-items: center; --ph-h: 24px; --ph-fs: 14.5px; }
   .cmd {
-    flex: 1; min-width: 0; border: 0; outline: 0; background: transparent;
+    position: relative; z-index: 1; width: 100%; min-width: 0; border: 0; outline: 0; background: transparent;
     font: 500 17px var(--mono); color: var(--fg); letter-spacing: -.005em;
     height: 24px; line-height: 24px; padding: 0; margin: 0;
     resize: none; white-space: nowrap; overflow: hidden;
   }
   .cmd::-webkit-scrollbar { display: none; }
-  /* 占位符是中文(输入提示), 用 sans —— mono 下中文难看; 实际输入(ASN/IP/域名)仍走上面的 mono。 */
-  .cmd::placeholder { color: var(--muted); opacity: .7; font-family: var(--sans); font-size: 14px; }
   .run {
     flex: 0 0 auto; display: inline-flex; align-items: center; gap: 8px; height: 42px; padding: 0 18px;
     background: var(--accent); color: var(--accent-fg); border: 0; border-radius: 10px;
@@ -387,7 +392,8 @@
     /* 居中沿用桌面同一套(.scroll 的 safe center): 卡少时居中, 单列过高自动退回顶对齐。 */
     /* 移动端: spwrap 常显(露出 SelfProbe 里的「摊开」按钮); 卡堆默认隐藏由 SelfProbe 内部(.stage)控制。 */
     .console { flex-wrap: wrap; height: auto; padding: 10px 12px; gap: 8px 10px; }
-    .cmd { order: 2; flex: 1 1 auto; min-width: 0; height: 34px; line-height: 34px; font-size: 16px; }  /* 填满本行剩余宽度 */
+    .cmdwrap { order: 2; flex: 1 1 auto; min-width: 0; height: 34px; --ph-h: 34px; }
+    .cmd { height: 34px; line-height: 34px; font-size: 16px; }  /* 填满本行剩余宽度 */
     .clear { order: 2; }                                                              /* 与输入同行, 在其右 */
     .adv { order: 2; }                                                                /* 「专业版」与搜索框同一行 */
     .run { order: 3; flex: 1 1 100%; justify-content: center; height: 40px; }          /* 整行换到下一行 */
