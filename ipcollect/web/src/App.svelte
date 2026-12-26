@@ -30,11 +30,15 @@
   }
   const views = $state({})
   const viewInflight = new Map()
+  let failedView = $state(null)
   function ensureView(name) {
     if (!name || views[name] || viewInflight.has(name)) return
     const p = VIEW_LOADERS[name]().then(m => {
+      if (failedView === name) failedView = null
       views[name] = m.default
-    }).catch(() => {
+    }).catch(error => {
+      console.error('Failed to load view', name, error)
+      failedView = name
       viewInflight.delete(name)
     })
     viewInflight.set(name, p)
@@ -49,6 +53,11 @@
     if (S.mode === 'asset') return 'AsSetView'
     return null
   })
+  let showLoadError = $derived(failedView && (
+    failedView === neededView || (failedView === 'AboutModal' && S.about)
+    || (failedView === 'ChangelogModal' && S.changelog) || (failedView === 'PathHelpModal' && S.pathHelp)
+    || (failedView === 'ExportModal' && S.exportOpen)
+  ))
   $effect(() => {
     if (neededView) ensureView(neededView)
   })
@@ -166,6 +175,7 @@
   }
   $effect(() => {
     if (!shell?.isConnected) return
+    if (showLoadError) return dropSeo()
     void S.nav.idx
     const viewReady = !neededView || !!views[neededView]
     if (S.notFound || S.view !== 'routing' || (landing && landing.path !== location.pathname)) {
@@ -322,7 +332,24 @@
 {#if views.PathHelpModal}{@const PathHelpModalComp = views.PathHelpModal}<PathHelpModalComp />{/if}
 {#if views.ExportModal}{@const ExportModalComp = views.ExportModal}<ExportModalComp />{/if}
 
+{#if showLoadError}
+  <div class="load-error" role="alert">
+    <span>{S.lang === 'zh' ? '页面资源加载失败，请刷新后重试。' : 'Page resources failed to load. Refresh to try again.'}</span>
+    <button onclick={() => location.reload()}>{S.lang === 'zh' ? '刷新页面' : 'Refresh page'}</button>
+    {#if failedView !== neededView}
+      <button onclick={() => { failedView = null; S.about = S.changelog = S.pathHelp = S.exportOpen = false }}>{t('detail_close')}</button>
+    {/if}
+  </div>
+{/if}
+
 <style>
+  .load-error {
+    position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); z-index: 100;
+    width: max-content; max-width: 94vw; padding: 14px; display: flex; align-items: center; gap: 12px;
+    color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+    font: 14px var(--sans); box-shadow: 0 6px 24px #0003;
+  }
+  .load-error button { cursor: pointer; white-space: nowrap; color: var(--accent); border: 0; background: transparent; }
   .app { display: flex; min-height: 100vh; min-height: 100dvh; }
   .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   /* 左上角开合按钮: 固定悬浮, 用主题 token 与页面同色(明暗自适应)。抽屉收起时常驻。 */

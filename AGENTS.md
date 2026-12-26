@@ -121,6 +121,8 @@
 - **前端项目** `bgp-insights`(`peer.as`)：**已休眠(2026-06-18)**。peer.as 改走 CF for SaaS(`opentrace.app` zone 自定义主机名)→ 回源 CN VPS,前端/SSR/外壳全由 VPS(`peeras-ssr.service` + Caddy)提供;SSR 自托管见「边缘 SEO SSR」节 + `deploy/{ssr-server.mjs,peeras-ssr.service,cn.peer.as.Caddyfile}`。本 Pages 项目不再部署、无人引用(保留可回退)。
 - **数据项目** `bgp-insights-data`(`data.peer.as`，CNAME→`bgp-insights-data.pages.dev`)：只含 `/data`(parquet/json/seo)，`_headers` 给 CORS `*` + 缓存(`deploy/data-headers`)。**同样 CF 边缘分发**(非单源，故不重蹈 R2 冷缓存覆辙)。
 
+**前端跨版本兼容**：peeras 前端构建前在 `cache/frontend-assets/` 记录上一版资源名。部署先发资源，再切换 HTML / SW 和 SSR，保护最近 7 天的旧哈希分片供已打开页面和缓存的 SSR 使用。缺失的 `/assets/*` 必须返回 404 + no-store，不得走 SPA HTML 回退。SW 不缓存静态资源路径上的 HTML。验证时保留发布前打开的标签页，发布后再首次打开环球网测、关于和更新日志。
+
 数据宿主由 `web/src/lib/db.js` 的 `configure()` 按实际入口选择，境内分流由 GeoDNS 控制。
 - Cloudflare 入口统一使用 `data.peer.as/data`（`VITE_DATA_BASE`），即使 `loc=CN` 也不探测或切换到 `cn.peer.as`。
 - 直连 `cn.peer.as`、本地 serve 和 GeoDNS 直达 CN Caddy 时使用同源 `/data`。Caddy 的 `/cdn-cgi/trace` 额外返回 `edge=cn`，未确认该标记的主域访问默认使用 Cloudflare 数据项目。

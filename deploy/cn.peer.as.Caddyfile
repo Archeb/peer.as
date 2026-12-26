@@ -144,6 +144,16 @@ edge=cn
 			reverse_proxy 127.0.0.1:8788
 		}
 
+		# 旧版动态模块缺失时不可返回 HTML，更不能按 immutable 缓存错误响应。
+		@missingAsset {
+			path /assets/*
+			not file {path}
+		}
+		handle @missingAsset {
+			header Cache-Control "no-store"
+			respond 404
+		}
+
 		# SPA 回退: 客户端路由(/4842、/1.1.1.0/24 等)缺失路径回退 index.html(前端 JS 解析)。真实文件原样服务。
 		try_files {path} /index.html
 		file_server

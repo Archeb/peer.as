@@ -3,7 +3,7 @@
 // DuckDB wasm/worker(34MB+, 现也在 /assets/)由前端 Cache Storage 单独管(见 db.js cachedBlobURL),
 // 本 SW 放行不入壳缓存, 免与 WASM_CACHE 重复占用配额。
 // 升级策略: 改 VERSION 即弃旧壳缓存; skipWaiting + clients.claim 让新版立即接管。
-const VERSION = 'v4'   // bump: 全 GET 模式, 移除 /data HEAD 缓存(duckdb 不再发 HEAD); 清理旧 head 缓存
+const VERSION = 'v5'   // 清除曾以 /assets/*.js 为键缓存的 SPA HTML
 const SHELL = `shell-${VERSION}`
 const PRECACHE = ['./', './index.html', './favicon.svg', './icons.svg']
 // 注: duckdb-wasm 已切全 GET(db.js forceFullHTTPReads), 读 parquet 前不再发 HEAD, 故本 SW 不再
@@ -38,8 +38,11 @@ self.addEventListener('fetch', e => {
   if (req.mode === 'navigate') {
     e.respondWith((async () => {
       try {
-        const net = await fetch(req)
-        const c = await caches.open(SHELL); c.put('./index.html', net.clone())
+        const net = await fetch(req, { cache: 'no-cache' })
+        if (net.ok && net.headers.get('content-type')?.includes('text/html')) {
+          const c = await caches.open(SHELL)
+          e.waitUntil(c.put('./index.html', net.clone()).catch(() => {}))
+        }
         return net
       } catch {
         return (await caches.match('./index.html')) || (await caches.match('./')) || Response.error()
@@ -51,10 +54,16 @@ self.addEventListener('fetch', e => {
   // 内容寻址的静态资源(/assets/*, 文件名含 hash, immutable): cache-first(命中即本地秒回)。
   if (url.pathname.startsWith('/assets/')) {
     e.respondWith((async () => {
-      const hit = await caches.match(req)
-      if (hit) return hit
-      const net = await fetch(req)
-      if (net.ok) { const c = await caches.open(SHELL); c.put(req, net.clone()) }
+      const c = await caches.open(SHELL)
+      const hit = await c.match(req)
+      const isHtml = res => /text\/html/i.test(res.headers.get('content-type') || '')
+      if (hit && !isHtml(hit)) return hit
+      if (hit) await c.delete(req)
+      let net = await fetch(req)
+      // 浏览器 HTTP 缓存中也可能已有旧的 immutable HTML，绕过它重试一次。
+      if (isHtml(net)) net = await fetch(req, { cache: 'reload' })
+      if (isHtml(net)) return Response.error()
+      if (net.ok) e.waitUntil(c.put(req, net.clone()).catch(() => {}))
       return net
     })())
     return

@@ -148,6 +148,18 @@ elif [ "$WITH_DATA_LIGHT" = 1 ]; then
   ./ipc export-parquet --out dist
 fi
 
+# SSR 缓存和已打开的页面仍会按旧文件名动态 import。构建覆盖 dist 前记录
+# 上一版文件名；仅保护最近 7 天的哈希资源，不复制大 wasm 或保留旧 HTML。
+ASSET_HISTORY="$PROJ/cache/frontend-assets"
+if [ "$CN_MIRROR" = 1 ] && [ "$DECOUPLED" = 1 ] && [ "$DATA_MODE" = 0 ] && [ "$TARGET" != cf ]; then
+  mkdir -p "$ASSET_HISTORY"
+  if [ -d "$PROJ/dist/assets" ]; then
+    find "$PROJ/dist/assets" -type f -printf 'P /assets/%P\n' > "$ASSET_HISTORY/$(date +%s).rules"
+  fi
+  find "$ASSET_HISTORY" -name '*.rules' -type f -mmin +10080 -delete
+  find "$ASSET_HISTORY" -name '*.rules' -type f -exec cat {} + | sort -u > "$ASSET_HISTORY/protect"
+fi
+
 # ── 2) 前端 ────────────────────────────────────────────────────────────────
 # export-parquet 只产数据/SSG、不拷前端（copy_web 在 build/sync-web 里），故前端步骤独立、在数据之后。
 # 默认总是 npm build：保证部署的前端永远是最新源码（消除"改了前端源却忘 build、部署旧前端"的事故类）。
@@ -271,9 +283,13 @@ deploy_cn_frontend(){   # rsync dist 但排除 data/(数据由 deploy_cn_data �
   [ -z "${CN_DEPLOY_SSH:-}" ] && { log "CN(fe): 未设 CN_DEPLOY_SSH,跳过"; return 0; }
   local CNPATH="${CN_DEPLOY_PATH:-/var/www/cn}"
   log "CN(fe): rsync dist/ -> ${CN_DEPLOY_SSH}:${CNPATH}/（排除 /data /_worker.js /_routes.json）"
-  if rsync -a --delete --exclude='/data' --exclude='/_worker.js' --exclude='/_routes.json' -e "$RSH" "$PROJ/dist/" "${CN_DEPLOY_SSH}:${CNPATH}/"; then
+  # 先发布资源，再切换 HTML 和 SW。P 规则只保护接收端旧文件，不影响新资源上传。
+  if rsync -a --delete-delay --filter="merge $ASSET_HISTORY/protect" \
+       --exclude='/data' --exclude='/_worker.js' --exclude='/_routes.json' --exclude='/index.html' --exclude='/sw.js' \
+       -e "$RSH" "$PROJ/dist/" "${CN_DEPLOY_SSH}:${CNPATH}/" \
+     && rsync -a -e "$RSH" "$PROJ/dist/index.html" "$PROJ/dist/sw.js" "${CN_DEPLOY_SSH}:${CNPATH}/"; then
     log "CN(fe): ✓ 同步完成"
-  else log "CN(fe): ⚠ 同步失败(不阻断)"; fi
+  else log "CN(fe): ✗ 同步失败，停止切换 SSR"; return 1; fi
   # 自托管 SSR(peeras-ssr.service)的 bundle 自动化: 前端外壳 rsync 完后, 推 _worker.js + wrapper
   # 到 /opt/peeras-ssr/ 再 restart(服务内存缓存 index.html, 重启才重读新外壳 → 与新 assets 一致)。
   # best-effort: 失败只告警, VPS 继续跑旧 bundle(SSR 不中断)。_worker.js 仅 cn_mirror 时构建(见上)。
