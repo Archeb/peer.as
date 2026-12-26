@@ -18,7 +18,7 @@
   import { iVisible, iLowvis, iLoc } from '../lib/icons.js'
   import { iChevD, iProbe } from '../lib/icons.js'
 
-  let { onpick = () => {} } = $props()
+  let { onpick = () => {}, active = true } = $props()
 
   // 几何: 间距常量固定; 卡宽/高随窄屏(移动端 IP 探测)自适应 —— 见下 narrow/CARDW/CARDH。
   const GAP = 16, PILEGAP = 40
@@ -105,31 +105,22 @@
     if (S.meta || S.probeExpanded || fullProbed) enrichEntry(fams[fi].entries[ei])
   }
 
-  // 首页最小探测: **只**打自有端点(同源 /cdn-cgi/trace 活跃出口 + ipv4.peer.as 的 v4 出口),
-  // 不向任何第三方发请求。给出基础的"你的接入"卡片, 邀请用户点开看完整出口。
-  async function runHomeProbe() {
-    const { defaultIp: dip } = await probeHomeIps(onSource)
-    if (dip) defaultIp = dip
-    probing = false
-    maybeSettle()
-  }
-  // 完整多出口发现: 30+ 第三方边缘端点(cdn-cgi/trace 等) + WebRTC/STUN 泄漏探测。
-  // **仅当用户主动点开 IPv4/IPv6(摊开)时才跑**, 且整页只跑一次。
+  // 首页与展开态共用完整多出口发现: 自有端点(/cdn-cgi/trace + ipv4.peer.as) + 30+ 第三方边缘端点 + WebRTC/STUN。
+  // 仅在卡片实际可见(首页显示或展开探测)时启动，且整页只跑一次。
   let fullProbed = false
   async function runFullProbe() {
     enrichAllPending()
     if (fullProbed) return
     fullProbed = true
     probing = true
-    const [r] = await Promise.all([probeEgressIps(onSource), probeStun(onSource)])
+    const [h, r] = await Promise.all([probeHomeIps(onSource), probeEgressIps(onSource), probeStun(onSource)])
     probing = false                 // HTTP + STUN 全部结束
     if (r && r.defaultIp) defaultIp = r.defaultIp   // 用 HTTP 票数确定活跃(浏览器主用)协议栈的高亮
+    else if (h && h.defaultIp) defaultIp = h.defaultIp
     maybeSettle()
   }
 
-  onMount(() => { runHomeProbe() })
-  // 元数据就绪或用户展开探测(S.probeExpanded)时立即富集全部待补卡片。
-  $effect(() => { if (S.probeExpanded) untrack(() => runFullProbe()) })
+  $effect(() => { if (active || S.probeExpanded) untrack(() => runFullProbe()) })
   $effect(() => {
     const ready = S.meta, visible = S.probePinned || S.probeExpanded
     const n = fams[0].entries.length + fams[1].entries.length

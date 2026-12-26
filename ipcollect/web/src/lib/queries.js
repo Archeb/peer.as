@@ -1022,6 +1022,7 @@ export function runWhois(input) {
   S.view = 'whois'
   S.probeExpanded = false   // 进入查询时收起「你的接入」摊开网格
   closeDetailState()        // 换查询先清旧详情态(详情随后由下方深度加载重建)
+  S.filters.ip = raw
   if (!raw) { S.whois = { input: '', kind: null, key: null, err: '' }; go('/'); return }   // 首页 = /
   const p = classifyQuery(raw)
   if (p.kind === 'asn') S.whois = { input: raw, kind: 'autnum', key: String(p.asn), err: '' }
@@ -1042,6 +1043,7 @@ export async function openInRouting(input) {
   if (!s) return
   S.view = 'routing'
   S.filters.ip = s
+  S.whois = { ...S.whois, input: s }
   go('/?q=' + encodeURIComponent(s))
   try { await ensureBasic() } catch { return }
   const probe = classifyQuery(s)
@@ -1131,7 +1133,7 @@ export function goHome() {
   S.probeExpanded = false   // 回首页复位「你的接入」摊开网格
   Object.assign(S.filters, { cc: '', city: '', person: '', path: '', origin: '', ip: '', limit: 500, incllow: true, fam: 'all' })
   S.dns = null; S.asset = null; S.rows = []; S.msg = ''
-  if (features.whoisView) { S.view = 'whois'; S.whois = { input: '', kind: null, key: null, err: '' }; go('/') }
+  if (features.whoisView) { S.view = 'whois'; S.whois = { input: '', kind: null, key: null, err: '' }; S.filters.ip = ''; go('/') }
   else { S.view = 'routing'; go('/'); ensureBasic().then(() => S.view === 'routing' && runSearch()).catch(() => {}) }
 }
 
@@ -1312,16 +1314,38 @@ export async function exportCsv(keys) {
   return { ok: true, n: rows.length, capped: rows.length >= EXPORT_CAP }
 }
 
+function currentDetailQuery() {
+  if (S.detailKind === 'asn' && S.asnView?.asn) return 'AS' + S.asnView.asn
+  if (S.detailKind === 'prefix' && (S.insight?.prefix || S.insight?.bareIp)) return S.insight.prefix || S.insight.bareIp
+  if (S.detailKind === 'domain' && S.domainView?.domain) return S.domainView.domain
+  return ''
+}
+
 // 顶层视图切换(侧栏 / 移动菜单)。各视图保留自身 S 状态, 仅翻 S.view + 还原对应 URL(入历史栈, 可前进/后退)。
 export function setView(v) {
-  if (v !== S.view) cancelSearch()
+  const prev = S.view
+  if (v !== prev) cancelSearch()
   S.notFound = null   // 切视图(侧栏/移动菜单)离开 404
   if (v === 'whois') {
-    nextDetailGen()
     S.probeExpanded = false   // 从「IP 探测」摊开态/其它视图回首页时收起网格
     S.view = 'whois'
-    const inp = (S.whois?.input || '').trim()
-    go(inp ? '/whois/' + encodeURIComponent(inp) : '/')   // 首页 = /
+    if (prev === 'trace') closeDetailState()
+    if (S.detailKind) {
+      // 从 /advanced 等视图带着已打开的详情回首页: 同步首页查询框与 S.whois 载荷, 隐藏首页探测卡片与 Hero。
+      const q = currentDetailQuery() || (S.filters.ip || '').trim() || (S.whois?.input || '').trim()
+      const kind = S.detailKind === 'asn' ? 'autnum' : S.detailKind === 'prefix' ? 'ip' : 'domain'
+      const key = S.detailKind === 'asn' ? String(S.asnView?.asn || '')
+        : S.detailKind === 'prefix' ? (S.insight?.prefix || S.insight?.bareIp || q)
+        : (features.rdapWhois ? registrableDomain(S.domainView?.domain || q) : (S.domainView?.domain || q))
+      S.whois = { input: q, kind, key, err: '' }
+      S.filters.ip = q
+      go(q ? '/whois/' + encodeURIComponent(q) : '/')
+    } else {
+      nextDetailGen()
+      const inp = prev === 'routing' ? (S.filters.ip || '').trim() : (S.whois?.input || '').trim()
+      if (prev === 'routing') S.whois = { input: inp, kind: null, key: null, err: '' }
+      go(S.whois?.kind && inp ? '/whois/' + encodeURIComponent(inp) : '/')   // 首页 = /
+    }
   } else if (v === 'trace') {
     nextDetailGen()
     S.view = 'trace'                                       // 全球路由跟踪(不依赖 DuckDB 引擎); 只有 /trace 一个路径
@@ -1330,8 +1354,12 @@ export function setView(v) {
   } else if (v === 'ixp') {
     openIxpBrowser()
   } else {
-    if (v === S.view) return
+    if (v === prev) return
     S.view = 'routing'
+    if (prev === 'whois') {
+      const q = currentDetailQuery() || (S.whois?.input || '').trim()
+      S.filters.ip = q
+    }
     const box = (S.filters.ip || '').trim()
     go(box ? `/?q=${encodeURIComponent(box)}` : ROUTING_HOME)   // 路由分析落地页 = /advanced(peeras)
     // 切换视图只准备基础数据。真正执行 SQL 时再加载 DuckDB。

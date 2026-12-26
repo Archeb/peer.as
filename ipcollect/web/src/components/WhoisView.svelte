@@ -53,9 +53,18 @@
     return () => { alive = false }
   })
 
+  // 是否有激活的查询结果或详情(无论来自首页查询还是从 /advanced 切回): 用于收起大字标、地球与 IP 探测卡片。
+  let hasResult = $derived(Boolean(S.whois.kind || S.detailKind))
+  let detailTarget = $derived.by(() => {
+    if (S.detailKind === 'asn' && S.asnView?.asn) return 'AS' + S.asnView.asn
+    if (S.detailKind === 'prefix' && (S.insight?.prefix || S.insight?.bareIp)) return S.insight.prefix || S.insight.bareIp
+    if (S.detailKind === 'domain' && S.domainView?.domain) return S.domainView.domain
+    return (S.whois?.input || '').trim()
+  })
+
   // 地球隐藏时不拉取路由。
   $effect(() => {
-    if (S.meta && dgOrigin && !S.whois.kind && !S.probeExpanded && !dgRouteAttempted) {
+    if (S.meta && dgOrigin && !hasResult && !S.probeExpanded && !dgRouteAttempted) {
       loadGlobeRoute(dgOrigin.ip)
     }
   })
@@ -107,14 +116,14 @@
 <main class="wv">
   <!-- 右侧 3D 地球: 入场从右上远方放大就位 → 占据右侧、露约 1/3 球面缓慢转动 → 出结果放大右移退场。
        露出的弧面可拖动/点击(命中层裁成圆, 圆外穿透), 用 CSS transform 框出"地球左侧视图"的感觉。 -->
-  <div class="globe-stage" class:in={bgShown} class:gone={S.whois.kind || S.probeExpanded} class:booting>
+  <div class="globe-stage" class:in={bgShown} class:gone={hasResult || S.probeExpanded} class:booting>
     <Doodle origin={dgOrigin} route={dgRoute} loading={dgLoading} onpick={(qq) => pick(qq)} onpointer={updateWord} />
   </div>
   <MobileBar />
   <div class="scroll">
-    <div class="col" class:wide={S.probeExpanded} class:lifted={!S.probePinned && !S.probeExpanded && !S.whois.kind}>
+    <div class="col" class:wide={S.probeExpanded} class:lifted={!S.probePinned && !S.probeExpanded && !hasResult}>
       <!-- PEER.AS 字标: 查询框正上方, 与查询框作为一组纵向居中; 出结果时折叠淡出 -->
-      <div class="wordmark" class:in={bgShown} class:gone={S.whois.kind || S.probeExpanded} class:booting aria-hidden="true">
+      <div class="wordmark" class:in={bgShown} class:gone={hasResult || S.probeExpanded} class:booting aria-hidden="true">
         <!-- 彩蛋: 连点大字标 10 次解锁 Blue Archive 主题 -->
         <div class="word" class:img={S.theme === 'ba'} style:transform={wordTransform}
              role="button" tabindex="-1" onclick={tapLogo}
@@ -158,8 +167,8 @@
 
       <!-- 「你的接入」自助探测卡片: 仅首页(出结果时随 hero 一并收起)。
            取消图钉(probePinned=false)时首页默认收起, 字标+查询框仍由 .scroll 居中; 经侧栏「IP 探测」摊开(probeExpanded)时照常显示。 -->
-      <div class="spwrap" class:gone={S.whois.kind || (!S.probePinned && !S.probeExpanded)} class:expanded={S.probeExpanded} class:booting>
-        <SelfProbe onpick={(qq) => pick(qq)} />
+      <div class="spwrap" class:gone={hasResult || (!S.probePinned && !S.probeExpanded)} class:expanded={S.probeExpanded} class:booting>
+        <SelfProbe onpick={(qq) => pick(qq)} active={(!hasResult && S.probePinned) || S.probeExpanded} />
       </div>
 
       <!-- 国家目录(/networks)入口不放第一屏 hero; 改由左侧 Sidebar footer 承载(见 Sidebar.svelte)。 -->
@@ -168,6 +177,12 @@
         <!-- 查询详情: 内联复用 InsightDrawer 那套完整正文(DetailBody), 显示所有信息(ASN 含
              PeeringDB/邻居/前缀; 前缀含 PathGraph/IRR/RPKI/paths; 域名详情), 不再是浅层 WHOIS 卷宗。 -->
         <section class="detail-inline">
+          {#if detailTarget}
+            <button class="explore-corner" onclick={() => openInRouting(detailTarget)}
+                    title={t('wv_explore_hint')} aria-label={t('wv_explore')}>
+              <Fa icon={iNodes} /><span>{t('wv_explore')}</span>
+            </button>
+          {/if}
           <DetailBody />
         </section>
       {/if}
@@ -341,12 +356,30 @@
   .adv:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--accent-dim); }
   .adv :global(svg) { width: 15px; }
 
-  /* ── 查询详情(内联复用 DetailBody) ── 薄面板边框 + 内边距, 不再有色脊/类型徽标 ── */
+  /* ── 查询详情(内联复用 DetailBody) ── 薄面板边框 + 内边距; 右上角凹角耳标「继续探索」 ── */
   .detail-inline {
+    position: relative; overflow: hidden;
     margin-bottom: 26px; padding: 20px 22px 24px; text-align: left;
     background: var(--panel); border: 1px solid var(--line); border-radius: 16px;
     box-shadow: 0 24px 60px -34px rgba(0,0,0,.6);
   }
+  .detail-inline :global(h2) { padding-right: 112px; }
+  .explore-corner {
+    position: absolute; top: 0; right: 0; z-index: 4;
+    display: inline-flex; align-items: center; gap: 6px;
+    height: 36px; padding: 0 15px 0 14px; border: 0; cursor: pointer;
+    border-radius: 0 0 0 12px;
+    background: color-mix(in srgb, var(--accent) 9%, var(--panel));
+    box-shadow: inset 2px -2px 5px -1px rgba(0,0,0,.14);
+    color: var(--accent); font: 600 12px var(--sans); letter-spacing: .01em;
+    transition: background .18s, color .18s, box-shadow .22s;
+  }
+  .explore-corner:hover {
+    background: color-mix(in srgb, var(--accent) 16%, var(--panel));
+    box-shadow: inset 2px -2px 6px -1px rgba(0,0,0,.22);
+  }
+  .explore-corner:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .explore-corner :global(svg) { width: 12px; height: 12px; flex: 0 0 auto; }
 
   @media (max-width: 820px) {
     /* 底部 + 左右安全区: 避开 iOS/安卓底栏与横屏刘海 */
