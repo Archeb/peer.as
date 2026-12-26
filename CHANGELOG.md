@@ -8,8 +8,8 @@ Feature-level changelog for PEER.AS. Only **user-facing functional changes** are
 
 ## 2026-12-26
 
-- **扩展全球采集点与 IX 路由服务器覆盖。** 将欧洲采集点由 `rrc01` 换为 `rrc12`（法兰克福），并新增新加坡（`route-views.sg`）、圣保罗（`ix-br2.gru`）与约翰内斯堡（`rrc19`），公开全表采集点扩至 7 个；路由图中的 IX RS 覆盖随之扩展至 6 家主要交换中心（DE-CIX Frankfurt、AMS-IX、JPIX、Equinix Singapore、IX.br São Paulo、NAPAfrica）。
-  **Expanded global BGP collectors and IX route server coverage.** Replaced `rrc01` with `rrc12` (Frankfurt) and added Singapore (`route-views.sg`), São Paulo (`ix-br2.gru`), and Johannesburg (`rrc19`), bringing public full-table collectors to 7 and extending IX RS visibility in route graphs to 6 major exchanges (DE-CIX Frankfurt, AMS-IX, JPIX, Equinix Singapore, IX.br São Paulo, and NAPAfrica).
+- **扩展全球采集点与 IX 路由服务器覆盖。** 将欧洲采集点由 `rrc01` 换为 `rrc12`（法兰克福），新增新加坡（`route-views.sg`）、圣保罗（`ix-br2.gru`）与约翰内斯堡（`rrc19`）至 7 个公开全表采集点；同时通过只提取 RS 的辅助源把路由图 IX RS 覆盖扩至 30 家全球主要交换中心（新增 HKIX、LINX、Equinix Ashburn/Chicago/Sydney、DE-CIX NY/ASEAN、France-IX、Netnod、IX Australia、MIX-IT、LOCIX、UAE-IX、SFMIX 等），卡片改用国旗+IX 名多列排布并支持点击跳转 IXP 详情。
+  **Expanded global BGP collectors and IX route server coverage.** Replaced `rrc01` with `rrc12` (Frankfurt) and added Singapore (`route-views.sg`), São Paulo (`ix-br2.gru`), and Johannesburg (`rrc19`) for 7 public full-table collectors; added 14 RS-only feeds to expand route-graph IX RS visibility to 30 major global exchanges (including HKIX, LINX, Equinix Ashburn/Chicago/Sydney, DE-CIX NY/ASEAN, France-IX, Netnod, IX Australia, MIX-IT, LOCIX, UAE-IX, and SFMIX), with country flags, multi-column cards, and clickable IXP links.
 
 - AS_PATH 搜索会显示已扫描的分片数。浏览器分批并行下载分片，翻阅最近一次搜索的前 5,000 条结果时可复用缓存。
   AS_PATH searches show how many shards have been scanned. The browser fetches shards in parallel batches and caches up to 5,000 results for paging.

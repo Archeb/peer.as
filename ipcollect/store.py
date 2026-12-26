@@ -137,12 +137,13 @@ def load_csv(con, csv_path: str) -> int:
     # columns 同时提供列名与类型(header=false 时即为各列名), 不能再传 names。
     coldef = "{" + ",".join(f"'{k}':'{v}'" for k, v in cols.items()) + "}"
     before = con.execute("SELECT count(*) FROM obs").fetchone()[0]
-    con.execute(f"""
-        INSERT INTO obs
-        SELECT prefix, ip_start::UHUGEINT, ip_end::UHUGEINT, family, plen,
-               path_raw, path_clean, path_len, origin_asn, collector, n_peers
-        FROM read_csv('{csv_path}', header=false, auto_detect=false, columns={coldef});
-    """)
+    if os.path.getsize(csv_path):
+        con.execute(f"""
+            INSERT INTO obs
+            SELECT prefix, ip_start::UHUGEINT, ip_end::UHUGEINT, family, plen,
+                   path_raw, path_clean, path_len, origin_asn, collector, n_peers
+            FROM read_csv('{csv_path}', header=false, auto_detect=false, columns={coldef});
+        """)
     rs_path = csv_path + ".rs"
     if os.path.getsize(rs_path):
         con.execute("""

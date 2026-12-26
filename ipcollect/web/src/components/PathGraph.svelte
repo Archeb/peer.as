@@ -238,7 +238,7 @@
   function onBgClick(ev) { ev?.stopPropagation?.(); if (justPanned) return; selected = null }
 
   const NW = 120, NH = 34, COLG = 56, ROWG = 14, HEAD = 26
-  const RS_PX = 10, RS_FLAG_W = 14, RS_FLAG_H = 10.5, RS_FLAG_GAP = 6, RS_ROW_H = 21, RS_TOP = 26, RS_BOT = 6
+  const RS_PX = 10, RS_COL_GAP = 12, RS_FLAG_W = 14, RS_FLAG_H = 10.5, RS_FLAG_GAP = 6, RS_ROW_H = 21, RS_TOP = 26, RS_BOT = 6, RS_MAX_SINGLE = 8
   let _mctx = null
   function textW(str, font) {
     if (typeof document !== 'undefined') {
@@ -450,7 +450,6 @@
     for (let d = 0; d <= maxD; d++) axis.push({ x: cx(d), label: distLabel(d) })
     // RS labels occupy free space beside their first AS, outside the hop model.
     const endpoints = []
-    const rsHeadW = RS_PX * 2 + textW('IX Route Servers', '600 11px monospace') + 6
     for (const start of starts.values()) {
       const byIx = new Map()
       for (const r of start.sources) {
@@ -463,19 +462,41 @@
         }
         entry.details.push(`AS${r.asn} · ${r.collector}`)
       }
-      const items = [...byIx.values()].map(it => ({
-        ...it,
-        tip: `${it.ix} (${[...new Set(it.details)].join(', ')})`,
-      }))
-      const maxRowW = items.reduce((mx, it) => {
+      const items = [...byIx.values()].map(it => {
         const fw = it.flag ? (RS_FLAG_W + RS_FLAG_GAP) : 0
-        return Math.max(mx, RS_PX * 2 + fw + textW(it.ix, '500 11px system-ui, sans-serif') + 10)
-      }, rsHeadW)
-      const width = Math.ceil(Math.max(NW, maxRowW))
+        return {
+          ...it,
+          rowW: Math.ceil(fw + textW(it.ix, '500 11px system-ui, sans-serif') + 10),
+          tip: `${it.ix} (${[...new Set(it.details)].join(', ')})`,
+        }
+      })
+      const cols = items.length > 18 ? 3 : items.length > RS_MAX_SINGLE ? 2 : 1
+      const rowsPerCol = Math.ceil(items.length / cols)
+      const colWidths = Array.from({ length: cols }, (_, ci) => {
+        const slice = items.slice(ci * rowsPerCol, (ci + 1) * rowsPerCol)
+        return slice.reduce((mx, it) => Math.max(mx, it.rowW), 0)
+      })
+      const title = items.length > 1 ? `IX Route Servers (${items.length})` : 'IX Route Servers'
+      const rsHeadW = RS_PX * 2 + textW(title, '600 11px monospace') + 6
+      const gridW = RS_PX * 2 + colWidths.reduce((s, cw) => s + cw, 0) + RS_COL_GAP * (cols - 1)
+      const width = Math.ceil(Math.max(NW, rsHeadW, gridW))
+      // If card width exceeds gridW (single short item), expand the lone column cleanly.
+      if (cols === 1) colWidths[0] = Math.max(colWidths[0], width - RS_PX * 2)
       const left = cx(start.d + 1) - NW / 2
       const right = left + width
+      const colOffsets = []
+      let curX = left + RS_PX
+      for (let ci = 0; ci < cols; ci++) {
+        colOffsets.push(curX)
+        curX += colWidths[ci] + RS_COL_GAP
+      }
+      const placed = items.map((it, idx) => {
+        const ci = Math.floor(idx / rowsPerCol)
+        const ri = idx % rowsPerCol
+        return { ...it, ci, ri, cx0: colOffsets[ci], cw: colWidths[ci] }
+      })
       const x1 = cx(start.d) + NW / 2
-      const height = RS_TOP + RS_ROW_H * items.length + RS_BOT
+      const height = RS_TOP + RS_ROW_H * rowsPerCol + RS_BOT
       let y = Y[start.asn]
       const overlapsX = b => {
         const bl = b.left != null ? b.left : (b.x - NW / 2)
@@ -488,7 +509,10 @@
         if (Math.abs(y - b.y) < gap) y = b.y + gap
       }
       const line = bezier(x1, Y[start.asn], left, y)
-      endpoints.push({ ...start, items, left, right, width, x: left + width / 2, y, height, line: line.d, x1, y1: Y[start.asn] })
+      endpoints.push({
+        ...start, title, items: placed, cols, rowsPerCol, colOffsets, colWidths,
+        left, right, width, x: left + width / 2, y, height, line: line.d, x1, y1: Y[start.asn],
+      })
       W = Math.max(W, right + pad)
       H = Math.max(H, y + height / 2 + ROWG)
     }
@@ -563,20 +587,26 @@
            onkeydown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selected = selected === end.key ? null : end.key } }}>
           <title>{label}</title>
           <rect class="rs-box" x={end.left} y={top} width={end.width} height={end.height} rx="6" />
-          <text class="rs-title" x={end.x} y={top + 15}>IX Route Servers</text>
+          <text class="rs-title" x={end.x} y={top + 15}>{end.title}</text>
           <line class="rs-sep" x1={end.left + 8} y1={top + 22} x2={end.right - 8} y2={top + 22} />
-          {#each end.items as r, i}
-            {@const ry = top + RS_TOP + RS_ROW_H * i}
+          {#if end.cols > 1}
+            {#each Array.from({ length: end.cols - 1 }, (_, ci) => ci) as ci}
+              {@const sx = end.colOffsets[ci] + end.colWidths[ci] + RS_COL_GAP / 2}
+              <line class="rs-sep" x1={sx} y1={top + 26} x2={sx} y2={top + end.height - 6} />
+            {/each}
+          {/if}
+          {#each end.items as r}
+            {@const ry = top + RS_TOP + RS_ROW_H * r.ri}
             {@const cy = ry + RS_ROW_H / 2}
-            {@const tx = end.left + RS_PX + (r.flag ? RS_FLAG_W + RS_FLAG_GAP : 0)}
+            {@const tx = r.cx0 + (r.flag ? RS_FLAG_W + RS_FLAG_GAP : 0)}
             {#if r.id}
               <g class="rs-row link" role="link" tabindex="0" aria-label={r.tip}
                  onclick={e => openIx(e, r.id)} onkeydown={e => onIxKey(e, r.id)}>
                 <title>{r.tip}</title>
-                <rect class="rs-row-bg" x={end.left + 4} y={ry + 1} width={end.width - 8} height={RS_ROW_H - 2} rx="4" />
+                <rect class="rs-row-bg" x={r.cx0 - 4} y={ry + 1} width={r.cw + 4} height={RS_ROW_H - 2} rx="4" />
                 {#if r.flag}
-                  <image href={r.flag} x={end.left + RS_PX} y={cy - RS_FLAG_H / 2} width={RS_FLAG_W} height={RS_FLAG_H} preserveAspectRatio="xMidYMid slice" />
-                  <rect class="rs-flag-bd" x={end.left + RS_PX} y={cy - RS_FLAG_H / 2} width={RS_FLAG_W} height={RS_FLAG_H} rx="1.5" />
+                  <image href={r.flag} x={r.cx0} y={cy - RS_FLAG_H / 2} width={RS_FLAG_W} height={RS_FLAG_H} preserveAspectRatio="xMidYMid slice" />
+                  <rect class="rs-flag-bd" x={r.cx0} y={cy - RS_FLAG_H / 2} width={RS_FLAG_W} height={RS_FLAG_H} rx="1.5" />
                 {/if}
                 <text class="rs-name" x={tx} y={cy + 0.5}>{r.ix}</text>
               </g>
@@ -584,8 +614,8 @@
               <g class="rs-row">
                 <title>{r.tip}</title>
                 {#if r.flag}
-                  <image href={r.flag} x={end.left + RS_PX} y={cy - RS_FLAG_H / 2} width={RS_FLAG_W} height={RS_FLAG_H} preserveAspectRatio="xMidYMid slice" />
-                  <rect class="rs-flag-bd" x={end.left + RS_PX} y={cy - RS_FLAG_H / 2} width={RS_FLAG_W} height={RS_FLAG_H} rx="1.5" />
+                  <image href={r.flag} x={r.cx0} y={cy - RS_FLAG_H / 2} width={RS_FLAG_W} height={RS_FLAG_H} preserveAspectRatio="xMidYMid slice" />
+                  <rect class="rs-flag-bd" x={r.cx0} y={cy - RS_FLAG_H / 2} width={RS_FLAG_W} height={RS_FLAG_H} rx="1.5" />
                 {/if}
                 <text class="rs-name" x={tx} y={cy + 0.5}>{r.ix}</text>
               </g>

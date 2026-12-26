@@ -50,6 +50,20 @@ def collectors(cfg: dict) -> list[str]:
     return out
 
 
+def rs_only_collectors(cfg: dict) -> list[str]:
+    """仅提取 IXP RS 观测的辅助采集点；关闭 PeeringDB 或 dn42 布局时为空。"""
+    from . import profile
+    if (cfg.get("mrt_layout") == "dn42" or not profile.features(cfg).get("peeringdb")
+            or cfg.get("peeringdb_enabled") is False):
+        return []
+    primary = set(collectors(cfg))
+    out: list[str] = []
+    for c in (cfg.get("rs_only_collectors") or []):
+        if c and c not in primary and c not in out:
+            out.append(c)
+    return out
+
+
 # RouteViews 归档默认根。私有源的连接与凭据只从环境变量读。
 ROUTEVIEWS_BASE = "https://archive.routeviews.org"
 PRIVATE_COLLECTOR = "as4837-us"
@@ -316,7 +330,7 @@ def _parse_attrs_aspath(attrs: bytes) -> tuple[int, ...]:
     return ()
 
 
-def _parse_rib_body(body: bytes, addpath: bool):
+def _parse_rib_body(body: bytes, addpath: bool, keep_peers: Optional[set[int]] = None):
     plen = body[4]
     nb = (plen + 7) // 8
     pfx_bytes = body[5:5 + nb]
@@ -330,6 +344,9 @@ def _parse_rib_body(body: bytes, addpath: bool):
             break
         peer_index, attrlen = header.unpack_from(body, off)
         off += header.size
+        if keep_peers is not None and peer_index not in keep_peers:
+            off += attrlen
+            continue
         attrs = body[off:off + attrlen]; off += attrlen
         asns = _parse_attrs_aspath(attrs)
         entries.append((peer_index, asns))
@@ -488,6 +505,73 @@ def _parse_to_csv(mrt_file: str, collector: str, family: Optional[int],
     return w.path, n_prefix, n_rows
 
 
+def _parse_rs_only_to_csv(mrt_file: str, collector: str, family: Optional[int],
+                          limit: Optional[int], servers=None) -> tuple[str, int, int]:
+    """仅提取匹配 PeeringDB Route Server 的观测写到 rs_obs，跳过其余 peer 属性解码与主表 obs。"""
+    t0 = time.time()
+    w = store.ObsWriter(collector)
+    if not servers:
+        w.close()
+        return w.path, 0, 0
+    rs_peers: dict[int, tuple[int, str]] = {}
+    rs_idx_set: set[int] = set()
+    n_prefix = n_rs = 0
+    with _open_mrt(mrt_file) as f:
+        try:
+            while True:
+                hdr = _readn(f, 12)
+                if len(hdr) < 12:
+                    break
+                _, typ, subtype, length = _HDR.unpack(hdr)
+                body = _readn(f, length)
+                if len(body) < length:
+                    break
+                if typ != MRT_TABLE_DUMP_V2:
+                    continue
+                if subtype == ST_PEER_INDEX_TABLE:
+                    peers = _parse_peer_index(body)
+                    for idx, (asn, ip) in enumerate(peers):
+                        if asn is not None and ip and (ix := servers.get((asn, ip))):
+                            rs_peers[idx] = (asn, ix)
+                    rs_idx_set = set(rs_peers)
+                    util.log(f"  [{collector}] (rs-only) peer_index={len(peers)}, 命中 RS peer={len(rs_peers)}")
+                    if not rs_peers:
+                        break
+                    continue
+                if subtype not in (ST_RIB_IPV4_UNICAST, ST_RIB_IPV6_UNICAST,
+                                   ST_RIB_IPV4_UNICAST_ADDPATH, ST_RIB_IPV6_UNICAST_ADDPATH):
+                    continue
+                fam = 4 if subtype in (ST_RIB_IPV4_UNICAST, ST_RIB_IPV4_UNICAST_ADDPATH) else 6
+                if family is not None and fam != family:
+                    continue
+                plen0 = body[4]
+                if plen0 == 0:
+                    continue
+                addpath = subtype in (ST_RIB_IPV4_UNICAST_ADDPATH, ST_RIB_IPV6_UNICAST_ADDPATH)
+                plen, pfx_bytes, entries = _parse_rib_body(body, addpath, keep_peers=rs_idx_set)
+                if not entries:
+                    continue
+                _, _, cidr = util.prefix_from_bytes(pfx_bytes, plen, fam)
+                hit = False
+                for peer_index, asns in entries:
+                    if not asns:
+                        continue
+                    rs_asn, ix = rs_peers[peer_index]
+                    raw_key = " ".join(map(str, asns))
+                    w.rs.writerow((cidr, raw_key, collector, rs_asn, ix))
+                    n_rs += 1
+                    hit = True
+                if hit:
+                    n_prefix += 1
+                    if limit and n_prefix >= limit:
+                        break
+        except (EOFError, OSError) as e:
+            util.log(f"  [{collector}] (rs-only) 解析在 EOF/截断处停止: {type(e).__name__}: {e}", err=True)
+    w.close()
+    util.log(f"  [{collector}] (rs-only) 解析完成: {n_prefix} 前缀 / {n_rs} RS 行 ({time.time() - t0:.1f}s)")
+    return w.path, n_prefix, 0
+
+
 def _process_ribs(tasks, cfg, pinned, family, limit, load):
     """Overlap PeeringDB and RIB I/O. Only the parent invokes load() on DuckDB."""
     import multiprocessing
@@ -495,8 +579,9 @@ def _process_ribs(tasks, cfg, pinned, family, limit, load):
 
     if len(tasks) <= 1 and (not tasks or tasks[0][1] is None):
         name, servers = peeringdb.prepare_snapshot(cfg, pinned)
-        for c, url, path in tasks:
-            load(c, url, *_parse_to_csv(path, c, family, limit, servers))
+        for c, url, path, rs_only in tasks:
+            fn = _parse_rs_only_to_csv if rs_only else _parse_to_csv
+            load(c, url, rs_only, *fn(path, c, family, limit, servers))
         return name
 
     workers = min(len(tasks), max(1, os.cpu_count() or 4))
@@ -506,20 +591,35 @@ def _process_ribs(tasks, cfg, pinned, family, limit, load):
     with ProcessPoolExecutor(max_workers=workers + 1,
                              mp_context=multiprocessing.get_context("fork")) as pool:
         snapshot = pool.submit(peeringdb.prepare_snapshot, cfg, pinned)
-        downloads = {pool.submit(download, u, dest=dest, collector=c): (c, u)
-                     for c, u, dest in tasks}
+        downloads = {pool.submit(download, u, dest=dest, collector=c): (c, u, rs_only)
+                     for c, u, dest, rs_only in tasks}
         name, servers = snapshot.result()
         parses = {}
         while downloads or parses:
             done, _ = wait([*downloads, *parses], return_when=FIRST_COMPLETED)
             for future in done:
                 if future in downloads:
-                    c, url = downloads.pop(future)
-                    job = pool.submit(_parse_to_csv, future.result(), c, family, limit, servers)
-                    parses[job] = (c, url)
+                    c, url, rs_only = downloads.pop(future)
+                    try:
+                        local_path = future.result()
+                    except Exception as e:
+                        if rs_only:
+                            util.log(f"  ! [{c}] (rs-only) 下载失败，跳过: {e}", err=True)
+                            continue
+                        raise
+                    fn = _parse_rs_only_to_csv if rs_only else _parse_to_csv
+                    job = pool.submit(fn, local_path, c, family, limit, servers)
+                    parses[job] = (c, url, rs_only)
                 else:
-                    c, url = parses.pop(future)
-                    load(c, url, *future.result())
+                    c, url, rs_only = parses.pop(future)
+                    try:
+                        res = future.result()
+                    except Exception as e:
+                        if rs_only:
+                            util.log(f"  ! [{c}] (rs-only) 解析失败，跳过: {e}", err=True)
+                            continue
+                        raise
+                    load(c, url, rs_only, *res)
     return name
 
 
@@ -567,17 +667,20 @@ def ingest(
     else:
         util.log("  geo: profile 已关闭(无地理), 跳过 GeoLite/geo 构建")
 
+    rs_only_list = rs_only_collectors(cfg)
     util.log(f"  入库口径: 全表(v4+v6); family={'全部' if family is None else 'v'+str(family)}; "
-             f"采集点={collectors(cfg) if mrt_file is None else '本地文件'}")
+             f"采集点={collectors(cfg) if mrt_file is None else '本地文件'}"
+             f"{f'; RS 辅助={len(rs_only_list)} 个' if (mrt_file is None and not only and rs_only_list) else ''}")
 
     # --only: 按采集点增量刷新 —— 仅重灌指定采集点, 其余 obs 原样保留(finalize 仍全量合并)。
     only_set: Optional[list[str]] = None
+    rs_only_set = set(rs_only_list)
     if only:
         if reset:
             raise RuntimeError("--only 与 --reset 互斥(增量刷新不应清全表)")
         if mrt_file is not None or url is not None:
             raise RuntimeError("--only 仅用于下载最新 RIB 的增量刷新, 不能与 --mrt-file/--url 同用")
-        configured = collectors(cfg)
+        configured = collectors(cfg) + rs_only_list
         cfgset = set(configured)
         bad = [c for c in only if c not in cfgset]
         if bad:
@@ -592,16 +695,16 @@ def ingest(
         con.execute(f"DELETE FROM rs_obs WHERE collector IN ({ph})", only_set)
         util.log(f"  --only {only_set}: 删除这些采集点旧 obs, 其余保留, 仅重灌这些点")
 
-    # 1) 解析任务清单: (collector, url, dest)。url=None 表示直接用本地文件(dest 即文件路径, 不下载)。
+    # 1) 解析任务清单: (collector, url, dest, rs_only)。url=None 表示直接用本地文件(dest 即文件路径, 不下载)。
     #    各采集点 bview 文件名相同(bview.<date>.<time>.gz) -> 缓存路径必须按 collector 命名, 否则互相覆盖。
-    tasks: list[tuple[str, Optional[str], str]] = []
+    tasks: list[tuple[str, Optional[str], str, bool]] = []
     if mrt_file is not None:
         coll = (collectors(cfg) or ["local"])[0]
         store.set_meta(con, "mrt_file", mrt_file)
-        tasks.append((coll, None, mrt_file))
+        tasks.append((coll, None, mrt_file, False))
     elif url is not None:                          # 显式单 URL -> 用首个 collector 标签
         coll = (collectors(cfg)[:1] or ["rrc12"])[0]
-        tasks.append((coll, url, str(util.MRT_CACHE_DIR / f"{coll}-{os.path.basename(url)}")))
+        tasks.append((coll, url, str(util.MRT_CACHE_DIR / f"{coll}-{os.path.basename(url)}"), False))
     elif cfg.get("mrt_layout") == "dn42":
         # dn42 GRC: 直接取 master4/6_latest.mrt.bz2(无月份目录, bz2)。family 决定取哪个文件。
         base = cfg["mrt_base_url"].rstrip("/")
@@ -609,28 +712,38 @@ def ingest(
         for fam_u in ([4] if family == 4 else [6] if family == 6 else [4, 6]):
             u = f"{base}/master{fam_u}_latest.mrt.bz2"
             util.log(f"  [{label}] dn42 RIB: {u}")
-            tasks.append((label, u, str(util.MRT_CACHE_DIR / f"{label}-master{fam_u}_latest.mrt.bz2")))
+            tasks.append((label, u, str(util.MRT_CACHE_DIR / f"{label}-master{fam_u}_latest.mrt.bz2"), False))
     else:
-        for c in (only_set or collectors(cfg)):
+        run_primary = [c for c in (only_set or collectors(cfg)) if c not in rs_only_set]
+        run_rs_only = [c for c in only_set if c in rs_only_set] if only_set else rs_only_list
+        for c in run_primary:
             u = latest_bview_url(cfg, c)
             util.log(f"  [{c}] 最新 RIB: {u}")
-            tasks.append((c, u, str(util.MRT_CACHE_DIR / f"{c}-{os.path.basename(u)}")))
+            tasks.append((c, u, str(util.MRT_CACHE_DIR / f"{c}-{os.path.basename(u)}"), False))
+        for c in run_rs_only:
+            try:
+                u = latest_bview_url(cfg, c)
+                util.log(f"  [{c}] (rs-only) 最新 RIB: {u}")
+                tasks.append((c, u, str(util.MRT_CACHE_DIR / f"{c}-{os.path.basename(u)}"), True))
+            except Exception as e:
+                util.log(f"  ! [{c}] (rs-only) 获取最新 RIB 失败，跳过: {e}", err=True)
 
     # 2) 解析(下载+解析+写 CSV)。多任务时按采集点并行(进程绕开 GIL); 子进程不碰 DuckDB, fork 安全。
     #    CSV 由父进程**串行**灌库(单 DuckDB 连接)。
     total_prefix = total_rows = 0
 
-    def _load(collector: str, u: Optional[str], csv_path: str, n_prefix: int, n_rows: int) -> None:
+    def _load(collector: str, u: Optional[str], rs_only: bool, csv_path: str, n_prefix: int, n_rows: int) -> None:
         nonlocal total_prefix, total_rows
         store.load_csv(con, csv_path)
         os.remove(csv_path)
-        total_prefix += n_prefix; total_rows += n_rows
-        if u is not None:
-            store.set_meta(con, f"mrt_url_{collector}", u)
-            snap = _snap_ts(u)
-            if snap:
-                store.set_meta(con, f"mrt_snap_{collector}", snap)   # 该采集点数据的真实快照时刻(UTC epoch)
-        store.set_meta(con, f"ingest_ts_{collector}", now)            # 本机灌入此采集点的时刻
+        if not rs_only:
+            total_prefix += n_prefix; total_rows += n_rows
+            if u is not None:
+                store.set_meta(con, f"mrt_url_{collector}", u)
+                snap = _snap_ts(u)
+                if snap:
+                    store.set_meta(con, f"mrt_snap_{collector}", snap)   # 该采集点数据的真实快照时刻(UTC epoch)
+            store.set_meta(con, f"ingest_ts_{collector}", now)            # 本机灌入此采集点的时刻
 
     # A partial refresh retains other collectors' RS observations. Use their
     # PeeringDB snapshot until the next full refresh, including during export.

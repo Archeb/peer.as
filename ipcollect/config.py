@@ -61,6 +61,18 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # 兼容: 若缺 mrt_collectors 则回退单值 mrt_collector。
     "mrt_collectors": ["rrc12", "rrc03", "rrc06", "route-views2", "route-views.sg", "ix-br2.gru", "rrc19"],
     "mrt_collector": "rrc12",
+    # 仅提取 IXP Route Server 观测的辅助采集点(不写入主表 obs/paths/pathsearch, 仅全量 ingest 刷新):
+    #   hkix.hkg(HKIX)  route-views.linx(LINX)  france-ix.lys(France-IX×3)
+    #   route-views.eqix(Equinix Ashburn)  route-views.ny(DE-CIX NY)  route-views.chicago(Equinix Chicago)
+    #   route-views.sydney(Equinix Sydney) route-views.perth(IX Australia×5)
+    #   netnod.mmx(Netnod SE/DK×4)  decix.jhb(DE-CIX ASEAN/MY×3)  rrc10(MIX-IT)
+    #   locix.fra(LOCIX Frankfurt)  rrc26(UAE-IX)  route-views.sfmix(SFMIX)
+    "rs_only_collectors": [
+        "hkix.hkg", "route-views.linx", "france-ix.lys",
+        "route-views.eqix", "route-views.ny", "route-views.chicago",
+        "route-views.sydney", "route-views.perth", "netnod.mmx",
+        "decix.jhb", "rrc10", "locix.fra", "rrc26", "route-views.sfmix",
+    ],
     "mrt_base_url": "https://data.ris.ripe.net",
     # RouteViews 归档根(route-views* 采集点用; RIS 采集点用 mrt_base_url)。
     "routeviews_base_url": "https://archive.routeviews.org",
