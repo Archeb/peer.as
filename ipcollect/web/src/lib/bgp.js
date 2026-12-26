@@ -2,6 +2,9 @@
 import { S } from './store.svelte.js'
 import { SITE } from './site.js'
 
+export { ip2int, ip6ToBig, int2ip, ip2range, ip6Range } from './ip.js'
+import { int2ip, ip2range, ip6Range } from './ip.js'
+
 const OP_CLS = { '电信': 'op-ct', '联通': 'op-cu', '移动': 'op-cm', '国际': 'op-intl' }
 // 运营商(op)分类的英文显示名(i18n)。op 仅几个固定类别, 故在前端维护译名(类似 UI 词表), 不进 config。
 const OP_EN = { '电信': 'Telecom', '联通': 'Unicom', '移动': 'Mobile', '国际': 'International', '其他': 'Other' }
@@ -108,65 +111,6 @@ export function pathTokens(asns, v6 = false) {
 export const parseBest = s => (s ? s.trim().split(/\s+/).map(Number) : [])
 
 export const sqlStr = s => "'" + String(s).replace(/'/g, "''") + "'"
-
-export function ip2int(s) {
-  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec((s || '').trim())
-  if (!m) return null
-  let n = 0
-  for (let i = 1; i <= 4; i++) { const o = +m[i]; if (o > 255) return null; n = n * 256 + o }
-  return n >>> 0
-}
-export const int2ip = n => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255].join('.')
-
-// IPv4 地址或 CIDR -> {start,end,plen,isCidr}; 纯 IP 视作单点(/32)。非法返回 null。
-export function ip2range(s) {
-  const m = /^(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})(?:\/(\d{1,2}))?$/.exec((s || '').trim())
-  if (!m) return null
-  const base = ip2int(m[1])
-  if (base === null) return null
-  if (m[2] === undefined) return { start: base, end: base, plen: 32, isCidr: false }
-  const plen = +m[2]
-  if (plen > 32) return null
-  const size = Math.pow(2, 32 - plen)        // plen=0 -> 2^32, 仍在安全整数内
-  const start = base - (base % size)          // 对齐到网络地址
-  return { start, end: start + size - 1, plen, isCidr: true }
-}
-
-// IPv6 地址串 -> BigInt(128 位); 支持一个 :: 压缩。非法返回 null。
-export function ip6ToBig(s) {
-  s = (s || '').trim()
-  if (!s.includes(':') || !/^[0-9a-fA-F:]+$/.test(s)) return null
-  if (s.indexOf('::') !== s.lastIndexOf('::')) return null      // 至多一个 ::
-  let groups
-  if (s.includes('::')) {
-    const [h, t] = s.split('::')
-    const hp = h ? h.split(':') : [], tp = t ? t.split(':') : []
-    const fill = 8 - hp.length - tp.length
-    if (fill < 0) return null
-    groups = [...hp, ...Array(fill).fill('0'), ...tp]
-  } else groups = s.split(':')
-  if (groups.length !== 8) return null
-  let n = 0n
-  for (const g of groups) {
-    if (!/^[0-9a-fA-F]{1,4}$/.test(g)) return null
-    n = (n << 16n) | BigInt(parseInt(g, 16))
-  }
-  return n
-}
-
-// IPv6 地址或 CIDR -> {start,end,plen,isCidr} (start/end 为 BigInt)。非法返回 null。
-export function ip6Range(s) {
-  const m = /^([0-9a-fA-F:]+)(?:\/(\d{1,3}))?$/.exec((s || '').trim())
-  if (!m) return null
-  const base = ip6ToBig(m[1])
-  if (base === null) return null
-  if (m[2] === undefined) return { start: base, end: base, plen: 128, isCidr: false }
-  const plen = +m[2]
-  if (plen > 128) return null
-  const host = 128n - BigInt(plen)
-  const start = (base >> host) << host
-  return { start, end: start | ((1n << host) - 1n), plen, isCidr: true }
-}
 
 // 域名判定: 多段标签 + 字母(或 xn--)结尾的 TLD; 不含空格/斜杠。用于把 "mozz.ie" 这类带点但非 IP 的串
 // 路由到 DNS 解析(而非当作 AS 名称搜索)。允许 IDN(\p{L} 含 Unicode 字母)与末尾点。

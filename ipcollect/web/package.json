@@ -18,6 +18,8 @@
     "@duckdb/duckdb-wasm": "1.32.0",
     "@fortawesome/free-solid-svg-icons": "^7.2.0",
     "d3-geo": "^3.1.1",
+    "fzstd": "0.1.1",
+    "hyparquet": "1.35.3",
     "svelte-fa": "^4.0.4"
   }
 }

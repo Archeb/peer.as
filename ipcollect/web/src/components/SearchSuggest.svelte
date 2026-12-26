@@ -106,7 +106,7 @@
   })
 
   function ensureIx() {
-    if (features.peeringdb && S.ready && !(S.ixp?.rows?.length)) loadIxpList()
+    if (features.peeringdb && S.meta && !(S.ixp?.rows?.length)) loadIxpList()
   }
   function pick(it) {
     // 历史记录的是「跳转后的对象」而非搜索词(结构化, 见 toEntry): 重选历史项按其类型复现导航。

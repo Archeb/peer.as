@@ -2,7 +2,7 @@
   import { onMount } from 'svelte'
   import Fa from 'svelte-fa'
   import { S } from './lib/store.svelte.js'
-  import { configure, ensureEngine, ensureMeta } from './lib/db.js'
+  import { configure, ensureBasic, ensureMeta } from './lib/db.js'
   import { applyTheme, setLang } from './lib/ui.js'
   import { ccLabel, classifyQuery } from './lib/bgp.js'
   import { applyRoute, hardCloseDetail, clearDetail, isNotFoundPath } from './lib/queries.js'
@@ -51,8 +51,6 @@
   })
   $effect(() => {
     if (neededView) ensureView(neededView)
-    // 首次打开或站内切回首页时立即并行加载引擎，不阻塞 WHOIS 渲染。
-    if (neededView === 'WhoisView') ensureEngine().catch(() => {})
   })
   $effect(() => { if (S.about) ensureView('AboutModal') })
   $effect(() => { if (S.changelog) ensureView('ChangelogModal') })
@@ -211,7 +209,6 @@
 
     // /trace 同理: 全球路由跟踪是纯前端可视化(globalping MTR), 不依赖引擎/meta。直接深开 /trace 时
     // 也立刻**同步**切到 trace 视图渲染, 否则首帧会落在「路由分析·正在加载查询引擎」boot 闪屏;
-    // 引擎随后在下面空闲时静默后台预载。
     const traceLanding = initTrace
     if (traceLanding) { ensureView('RouteTraceView'); S.view = 'trace'; S.loading = false; applyRoute({ initial: true }) }
 
@@ -231,28 +228,19 @@
     // meta.json 必须拿最新的(它带 version, 决定其它文件的 ?v=); no-cache 强制条件请求(未变则 304, 变了取新)。
     // getData 带回退: 选定宿主(可能是 CN VPS)失败时整体回退 CF。失败置 fatal(路由视图显示), 但不 return ——
     // WHOIS 视图不依赖 meta, 仍要能用; 故继续 applyRoute。
-    // ensureMeta(): 与按需查询(SelfProbe 触发的 ensureEngine)共用同一 promise, 去重且消除「引擎先于 meta 就绪」竞态。
-    try { await ensureMeta() }
+    try {
+      await ensureMeta()
+      if (!notFoundLanding) ensureBasic().catch(() => {})
+    }
     catch (e) { S.fatal = `meta.json: ${e.message}（先跑 ipc export-parquet）` }
 
     const cc0 = qp.get('cc'); if (cc0) S.filters.cc = ccLabel(cc0.toUpperCase())
     const city0 = qp.get('city'); if (city0) S.filters.city = city0
 
-    // 解析当前 URL 渲染。WHOIS 落地页上面已同步解析完, 这里只处理路由分析分支(先 await ensureEngine():
-    // 34MB DuckDB + 全量 ASN 名按需懒加载, 期间保持 loading 转圈)。前进/后退经 popstate 重渲染(PJAX)。
+    // 首页、trace 与 404 已解析；其余路由按查询类型选择引擎。
     if (!whoisLanding && !traceLanding && !notFoundLanding) {
       try { await applyRoute({ initial: true }) }
       finally { routeBooting = false; reserveDetail = false }
-    }
-
-    // /trace 不依赖引擎，保留空闲预载。
-    if (S.view === 'trace' && S.meta) {
-      const idle = window.requestIdleCallback || (cb => setTimeout(cb, 0))
-      setTimeout(() => {
-        if (!S.ready && S.view === 'trace' && S.meta) {
-          idle(() => ensureEngine().catch(() => {}), { timeout: 2000 })
-        }
-      }, 1800)
     }
   })
 </script>

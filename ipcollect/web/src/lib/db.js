@@ -265,35 +265,34 @@ export function ensureCities() {
   return _citiesPromise
 }
 
-// 惰性初始化「路由分析」引擎: DuckDB-WASM(34MB+) + 全量 ASN 名(~1MB)/org 表。
-// WHOIS 查询本身不依赖引擎，首页并行预载供探测卡片和地球路由使用。
-// 幂等: 缓存 promise, 只跑一次; 成功置 S.ready, 失败置 S.fatal 并重置(允许后续重试)。
-// 与引擎并行加载 meta: version 决定 ?v=, 且 ready 之后的查询要靠 meta.files 取文件清单(否则空文件清单误报无覆盖)。
+// Ordinary lookups need metadata and names, but no SQL engine.
+let basicPromise
+export function ensureBasic() {
+  return basicPromise ??= ensureMeta().then(async meta => {
+    getData(`/asnorg.json${dv()}`).then(o => { S.asnOrg = o }).catch(() => {})
+    const names = await getData(`/asnames.json${dv()}`).catch(() => ({}))
+    S.asnNames = names
+    setAsnNameData({ full: names, reg: meta.asn_names, regEn: meta.asn_names_en })
+    warmAsnNameIndex()
+  }).catch(e => { basicPromise = null; throw e })
+}
+
+// Only advanced analysis and the compatibility fallback need DuckDB.
 let _enginePromise = null
 export function ensureEngine() {
   if (_enginePromise) return _enginePromise
   _enginePromise = (async () => {
     S.loading = true
-    // 先等 configure() 敲定 edge / DATA, 再把 initDuck() 与 ensureMeta()+asnames 并行跑起来,
-    // 让 meta.json 与 DuckDB JS/worker/wasm 同时下载。
-    await configure()
-    const metaAndNamesP = (async () => {
-      // meta 失败不阻断引擎初始化(App 会另置 fatal); 但 happy path 必须等到, 否则查询读空文件清单。
-      // 捕获原始 meta(明文, $state.raw 非深代理): AS 名反查索引迭代 asn_names / asn_names_en 零代理开销。
-      let rawMeta = null
-      try { rawMeta = await ensureMeta() } catch (e) { /* meta 不可达: 查询将空, App 已置 fatal */ }
-      const asnP = getData(`/asnames.json${dv()}`).then(n => {
-        S.asnNames = n
-        setAsnNameData({ full: n, reg: rawMeta && rawMeta.asn_names, regEn: rawMeta && rawMeta.asn_names_en })
-        warmAsnNameIndex()
-      }).catch(() => {})
-      // asnorg.json(2.84MB raw, 仅用于可选组织名展示): 后台异步填充 S.asnOrg, 不阻塞 S.ready。
-      getData(`/asnorg.json${dv()}`).then(o => { S.asnOrg = o }).catch(() => {})
-      await asnP
-    })()
-    try { await initDuck() }
-    catch (e) { progressAbort(); S.fatal = `DuckDB-WASM: ${e.message}`; S.loading = false; _enginePromise = null; throw e }
-    try { await metaAndNamesP } catch (e) { /* 可选, 忽略 */ }
+    try {
+      await configure()
+      await Promise.all([initDuck(), ensureBasic()])
+    } catch (e) {
+      progressAbort()
+      S.fatal = `DuckDB-WASM: ${e.message}`
+      S.loading = false
+      _enginePromise = null
+      throw e
+    }
     S.ready = true; S.loading = false; S.msg = ''
   })()
   return _enginePromise
@@ -382,7 +381,7 @@ function resetParquetCache() {
   _pqTotalBytes = 0
 }
 
-async function fetchParquetBuf(url) {
+export async function fetchParquetBuf(url) {
   const load = async u => {
     const r = await fetch(u)
     if (!r.ok) throw new Error(`${u} → ${r.status}`)
@@ -473,7 +472,9 @@ function rowsToObjects(res) {
 // 跑 SQL, 返回普通对象数组 (顶层 BigInt -> Number)。可选 isStale() 为真时跳过入队, 避免过期查询堵塞单线程 worker。
 export async function q(sql, isStale) {
   if (isStale?.()) return []
-  const urls = db ? extractParquetUrls(sql) : []
+  if (!S.ready) await ensureEngine()
+  if (isStale?.()) return []
+  const urls = extractParquetUrls(sql)
   if (!urls.length || urls.length > PQ_PREFETCH_MAX_FILES) {
     return rowsToObjects(await conn.query(sql))
   }

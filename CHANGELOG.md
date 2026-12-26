@@ -6,6 +6,11 @@ PEER.AS 的功能更新记录。仅记录**面向用户的功能性变更**（�
 Feature-level changelog for PEER.AS. Only **user-facing functional changes** are listed
 (new features, visible behavior changes); pure maintenance/refactors/data refreshes are omitted. Newest first.
 
+## 2026-12-26
+
+- **首页和普通查询按需加载数据。** 查看接入 IP、前缀、ASN 和路由跟踪中的 IP 信息时，浏览器可直接读取相关数据分片。高级分析和兼容性回退才加载完整查询引擎。
+  **Faster startup for everyday lookups.** Your browser can read the relevant data files directly for your IP, prefixes, ASNs and trace hops. The full query engine loads on demand for advanced analysis or compatibility.
+
 ## 2026-12-16
 
 - Hurricane Electric（AS6939）仅在 IPv6 路径和邻居分析中视为 Tier-1。

@@ -22,7 +22,7 @@
 
   // ── 首页 3D 地球 doodle(纯装饰)──────────────────────────────────
   // 起点 = 用户连接 IP + 国家(cloudflare trace); 只画"你自己"这条连接的路由, 加载一次。
-  // trace 与引擎并行加载，两者就绪后补画 Tier-1 路由弧。
+  // trace 与元数据并行加载，两者就绪后补画 Tier-1 路由弧。
   let dgOrigin = $state(null)
   let dgRoute = $state(null)
   let dgRouteLoading = $state(false)
@@ -33,7 +33,7 @@
     dgRouteAttempted = true
     dgRouteLoading = true
     try {
-      const res = await routeTier1s(ip)     // 你自己 IP 的路由(引擎就绪后算一次)
+      const res = await routeTier1s(ip)     // 你自己 IP 的路由(元数据就绪后算一次)
       if (res.origin_asn && dgOrigin?.ip === ip) {
         const nm = asnName(res.origin_asn) || ''
         dgOrigin = { ...dgOrigin, asn: res.origin_asn, line2: 'AS' + res.origin_asn + (nm ? ' ' + nm : '') }
@@ -55,7 +55,7 @@
 
   // 地球隐藏时不拉取路由。
   $effect(() => {
-    if (S.ready && dgOrigin && !S.whois.kind && !S.probeExpanded && !dgRouteAttempted) {
+    if (S.meta && dgOrigin && !S.whois.kind && !S.probeExpanded && !dgRouteAttempted) {
       loadGlobeRoute(dgOrigin.ip)
     }
   })

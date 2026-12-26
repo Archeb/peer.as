@@ -87,7 +87,7 @@
 
   // onSource(ip, source): 每个端点每看到一次出口 IP 就回调(带来源品牌名)。提到组件作用域,
   // 让首页最小探测与(点开后的)完整探测共用同一汇入口。
-  //  · 新 IP → 立刻插卡; 仅当引擎已就绪或用户已展开探测时立刻富集, 否则等引擎就绪后再补;
+  //  · 新 IP → 立刻插卡; 仅当元数据已就绪或用户已展开探测时立刻富集, 否则等元数据就绪后再补;
   //  · 已有该 IP → 只把来源累加进 sources(展开详情显示"来源 +N")。
   const onSource = (ip, src) => {                                // src = { name, host }
     const fi = ip.includes(':') ? 1 : 0
@@ -102,7 +102,7 @@
     const ei = cur.length
     fams[fi].entries = [...cur, { ip, enriching: false, enrichDone: false, info: null, holder: '', sources: [src] }]
     reveal(fams[fi].fam + ':' + ip)                              // 排程入场动画(下一帧落入叠堆)
-    if (S.ready || S.probeExpanded || fullProbed) enrichEntry(fams[fi].entries[ei])
+    if (S.meta || S.probeExpanded || fullProbed) enrichEntry(fams[fi].entries[ei])
   }
 
   // 首页最小探测: **只**打自有端点(同源 /cdn-cgi/trace 活跃出口 + ipv4.peer.as 的 v4 出口),
@@ -128,10 +128,10 @@
   }
 
   onMount(() => { runHomeProbe() })
-  // 引擎就绪(S.ready)或用户展开探测(S.probeExpanded)时立即富集全部待补卡片。
+  // 元数据就绪或用户展开探测(S.probeExpanded)时立即富集全部待补卡片。
   $effect(() => { if (S.probeExpanded) untrack(() => runFullProbe()) })
   $effect(() => {
-    const ready = S.ready, visible = S.probePinned || S.probeExpanded
+    const ready = S.meta, visible = S.probePinned || S.probeExpanded
     const n = fams[0].entries.length + fams[1].entries.length
     if (ready && visible && n > 0) untrack(() => enrichAllPending())
   })

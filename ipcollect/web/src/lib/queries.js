@@ -7,7 +7,8 @@ import { q, rpList, pathsFileFor, pathsearchFilesForOrigin, pathsearchFilesForOr
   assetSetFiles, assetSetFilesForKey, assetMemberFilesForKey, assetMemberOfFilesForKey, asnNeighFilesForAsn,
   peeringdbFiles, peeringdbNetFilesForAsn, peeringdbNetixlanFilesForAsn, peeringdbNetixlanFilesForIx,
   peeringdbNetfacFilesForAsn, peeringdbIxFilesForIx, peeringdbIxlanFilesForIx, peeringdbIxfacFilesForIx,
-  ensureEngine, ensureCities } from './db.js'
+  ensureEngine, ensureBasic, ensureMeta, ensureCities } from './db.js'
+import { lookup, presence, keyed, read, matchingPrefixes, matchingPaths } from './light.js'
 import { resolveDns } from './dns.js'
 import { features } from './site.js'
 import { progressBegin, progressSet, progressFinish } from './progress.js'
@@ -82,7 +83,7 @@ export function scheduleSearch(ms = 700) { clearTimeout(_timer); _timer = setTim
 export function searchNow() { clearTimeout(_timer); runSearch() }
 
 export async function runSearch(keepPage = false, { forceOpenAsn = false } = {}) {
-  if (!S.ready) return
+  if (!S.meta) return
   if (!keepPage) S.page = 0          // 新搜索归首页; 翻页(gotoPage)调 runSearch(true) 保留 S.page
   _tableQuery = null                 // 默认清空; 仅 global/country/subnet 分支重新缓存
   const f = S.filters
@@ -162,6 +163,7 @@ export async function runSearch(keepPage = false, { forceOpenAsn = false } = {})
   // RPKI/IRR 状态列(门控: 旧数据无此列不 SELECT)。结尾留逗号以拼进列表。
   const statSel = (S.meta?.has_rpki ? ' rpki,' : '') + (S.meta?.has_irr ? ' irr,' : '')
   const w = []
+  let originFiles
   let fromExpr, cols, isGlobal = false, shardCount = 0   // shardCount: 全表 AS_PATH 扫描的分片数(进度条预估用)
   if (cc) {
     // 国家视图: v4 + v6 geo working-set 一起读(schema 一致, segs 均为 CIDR 串列表), 显示层合并。
@@ -193,6 +195,7 @@ export async function runSearch(keepPage = false, { forceOpenAsn = false } = {})
       }
       return
     }
+    if (useBy && boxAsn != null) originFiles = psFiles
     fromExpr = rpList(psFiles)
     cols = `pid, prefix, cc, origin_asn,${statSel}${moasCol} n_paths, best_path`
     shardCount = psFiles.length
@@ -229,7 +232,13 @@ export async function runSearch(keepPage = false, { forceOpenAsn = false } = {})
   S.msg = slow ? `${t('searching_global')} · ~${Math.round(shardCount * SHARD_MB)} MB` : t('querying')
   if (slow) progressStart(shardCount); else S.busy = true   // 普通查询: 状态行只转圈, 不显示进度条
   let rows
-  try { rows = await q(sql) }
+  try {
+    rows = originFiles ? await lookup(async () => {
+      const all = await originRows(originFiles, boxAsn)
+      return all.filter(r => inclLow || r.n_paths >= Math.ceil(lowCutFor(r.prefix.includes(':'))))
+        .slice(off, off + limit + 1)
+    }, () => q(sql)) : await q(sql)
+  }
   catch (e) {
     if (slow) progressDone(); else S.busy = false
     S.rows = []; S.msg = `${t('query_failed')}: ${e.message}`
@@ -289,6 +298,28 @@ function originLabel(asns, nameHit, nameQ, personName) {
   return `origin AS${asns[0]}`
 }
 
+async function originRows(files, asn) {
+  const columns = ['pid', 'prefix', 'cc', 'origin_asn', 'n_paths', 'best_path']
+  if (S.meta.has_n_origins) columns.push('n_origins')
+  if (S.meta.has_rpki) columns.push('rpki')
+  if (S.meta.has_irr) columns.push('irr')
+  return (await keyed(files, 'origin_asn', asn, columns)).sort((a, b) => b.n_paths - a.n_paths)
+}
+
+function prefixRows(start, end, v6) {
+  return matchingPrefixes(prefixesFilesForRange(start, end, v6), start, end)
+}
+
+function pathRows(pid, bestFirst = false, stale) {
+  const files = pathsFileFor(pid)
+  return lookup(async () => {
+    const rows = await matchingPaths(files, pid)
+    return rows.slice().sort((a, b) => (bestFirst && Number(b.is_best) - Number(a.is_best))
+      || a.path_len - b.path_len || b.n_peers - a.n_peers)
+  }, () => q(`SELECT path_arr, path_arr_raw, path_len, n_peers, is_best FROM ${rpList(files)}
+    WHERE pid=${pid} ORDER BY ${bestFirst ? 'is_best DESC, ' : ''}path_len ASC, n_peers DESC`, stale), stale)
+}
+
 async function runSubnet(r, f) {
   S.msg = t('querying')
   const v6 = r.kind === 'ipv6'
@@ -313,7 +344,11 @@ async function runSubnet(r, f) {
     const subCols = `pid, prefix, plen, cc, city, origin_asn, ${statSel}n_origins, n_paths`
     const subWhere = w.join(' AND '), subOrder = 'plen DESC, ip_start'
     const off = (S.page || 0) * limit
-    rows = await q(`SELECT ${subCols} FROM ${src} WHERE ${subWhere} ORDER BY ${subOrder} LIMIT ${limit + 1}${off ? ` OFFSET ${off}` : ''}`)
+    const sql = `SELECT ${subCols} FROM ${src} WHERE ${subWhere} ORDER BY ${subOrder} LIMIT ${limit + 1}${off ? ` OFFSET ${off}` : ''}`
+    rows = cc || city ? await q(sql) : await lookup(async () => {
+      const matches = await prefixRows(start, end, v6)
+      return matches.filter(x => f.incllow || x.n_paths >= Math.ceil(lowCutFor(v6))).slice(off, off + limit + 1)
+    }, () => q(sql))
     _tableQuery = { src, where: subWhere, cols: subCols, order: subOrder, cc: cc || '' }   // 供导出复用
   } catch (e) { S.busy = false; S.rows = []; S.msg = `${t('query_failed')}: ${e.message}`; return }
   S.busy = false
@@ -336,9 +371,11 @@ async function enrichIp(ip, v6) {
   const lit = v6 ? (x => `'${x}'::UHUGEINT`) : (x => `${x}`)
   try {
     // 覆盖该地址的前缀里取最具体(范围最小)那一条。
-    const rows = await q(`SELECT pid, prefix, origin_asn, n_paths, cc, city, province FROM ${src}
+    const rows = await lookup(async () => (await prefixRows(r.start, r.end, v6))
+      .filter(x => x.ip_start <= r.start && x.ip_end >= r.end),
+    () => q(`SELECT pid, prefix, origin_asn, n_paths, cc, city, province FROM ${src}
       WHERE ip_start <= ${lit(r.start)} AND ip_end >= ${lit(r.end)}
-      ORDER BY (ip_end - ip_start) ASC LIMIT 1`)
+      ORDER BY (ip_end - ip_start) ASC LIMIT 1`))
     const m = rows[0]
     if (m) return { ip, pid: m.pid, prefix: m.prefix, asn: m.origin_asn, n_paths: m.n_paths, cc: m.cc, city: m.city, province: m.province }
   } catch (e) { /* 富集失败不影响记录展示 */ }
@@ -346,14 +383,13 @@ async function enrichIp(ip, v6) {
 }
 
 // 全球路由跟踪用: 给定一个 IP, 用库内 geo 数据集富集 cc/city/province + origin ASN/前缀。
-// 引擎未就绪先 ensureEngine(trace 视图本不加载引擎); 库内无覆盖 / 失败 -> 仅回 {ip}。
-// 这是 geo-resolve.js 默认解析器的 DuckDB 数据源(坐标另由 geo.js 质心补; 外部 geoip API 走可插拔接口)。
+// 元数据未就绪先 ensureMeta; 库内无覆盖 / 失败 -> 仅回 {ip}。
+// 这是 geo-resolve.js 默认解析器的本地数据源(坐标另由 geo.js 质心补; 外部 geoip API 走可插拔接口)。
 export async function geoEnrich(ip) {
   const s = (ip || '').trim()
   if (!s) return null
   const v6 = s.includes(':')
-  try { await ensureEngine() } catch { return { ip: s } }
-  if (!S.ready) return { ip: s }
+  try { await ensureMeta() } catch { return { ip: s } }
   try { return await enrichIp(s, v6) } catch { return { ip: s } }
 }
 
@@ -366,8 +402,7 @@ export async function routeTier1s(input) {
   const empty = { asns: [], entries: [], adj: [], origin_asn: null, prefix: null }
   const s = (input || '').trim()
   if (!s) return empty
-  try { await ensureEngine() } catch (e) { return empty }   // WHOIS 首页引擎多半还没载, 先确保就绪
-  if (!S.ready) return empty
+  try { await ensureMeta() } catch { return empty }
   const v6 = s.includes(':')
   const r = v6 ? ip6Range(s) : ip2range(s)
   if (!r) return empty
@@ -375,7 +410,7 @@ export async function routeTier1s(input) {
   try { m = await enrichIp(s, v6) } catch (e) { return empty }
   if (!m || m.pid == null) return { ...empty, origin_asn: m?.asn ?? null, prefix: m?.prefix ?? null }
   let paths = []
-  try { paths = await q(`SELECT path_arr FROM ${rpList(pathsFileFor(m.pid))} WHERE pid=${m.pid}`) } catch (e) { /* ignore */ }
+  try { paths = await pathRows(m.pid) } catch (e) { /* ignore */ }
   const set = new Set(), entries = new Set(), adj = new Set()
   for (const p of paths) {
     const t1 = Array.from(p.path_arr || []).map(Number).filter(a => isTier1(a, v6))
@@ -388,15 +423,15 @@ export async function routeTier1s(input) {
 
 // 首页自助探测: 给定用户来源 IP, 算出库内覆盖前缀 / origin ASN / 直接观测上游。
 // 上游 = 各去重路径里 origin 前一跳的 AS(跳过 origin 自身的 prepend), 按经过的去重路径条数排序。
-// 引擎未就绪会先 ensureEngine; 库内无覆盖则 prefix/origin 为 null(前端按"无覆盖"展示)。失败静默退化。
+// 元数据未就绪先 ensureMeta; 库内无覆盖则 prefix/origin 为 null(前端按"无覆盖"展示)。失败静默退化。
 export async function probeIp(ip) {
   const s = (ip || '').trim()
   if (!s) return null
   const v6 = s.includes(':')
-  try { await ensureEngine() } catch (e) { return { ip: s, v6 } }
-  if (!S.ready) return { ip: s, v6 }
+  try { await ensureMeta() } catch { return { ip: s, v6 } }
   let m
   try { m = await enrichIp(s, v6) } catch (e) { return { ip: s, v6 } }
+  await ensureBasic()
   // 地理: geo 库给到的城市级位置(国内到城市); cc='ZZ'/缺失视为无。
   const cc = m?.cc && m.cc !== 'ZZ' ? m.cc : ''
   const out = {
@@ -413,8 +448,7 @@ export async function probeIp(ip) {
   if (m?.pid == null) return out
   let rows = []
   try {
-    rows = await q(`SELECT path_arr, path_arr_raw, path_len, n_peers, is_best FROM ${rpList(pathsFileFor(m.pid))}
-      WHERE pid=${m.pid} ORDER BY is_best DESC, path_len ASC, n_peers DESC`)
+    rows = await pathRows(m.pid, true)
   } catch (e) { /* ignore */ }
   const up = new Map()
   for (const p of rows) {
@@ -534,7 +568,10 @@ export async function loadMemberOf(member, isStale) {
   const files = assetMemberOfFilesForKey(member)
   if (!files || !files.length) return []
   try {
-    const rows = await q(`SELECT DISTINCT parent_key FROM ${rpList(files)} WHERE member=${sqlStr(member)} ORDER BY parent_key LIMIT 500`, isStale)
+    const rows = await lookup(async () => {
+      const matches = await keyed(files, 'member', member, ['parent_key'])
+      return [...new Set(matches.map(r => r.parent_key))].sort().slice(0, 500).map(parent_key => ({ parent_key }))
+    }, () => q(`SELECT DISTINCT parent_key FROM ${rpList(files)} WHERE member=${sqlStr(member)} ORDER BY parent_key LIMIT 500`, isStale), isStale)
     if (isStale?.()) return []
     return rows.map(r => r.parent_key)
   } catch (e) { return [] }
@@ -573,8 +610,9 @@ export async function showInsight(pid, prefix) {
     const statCols = (S.meta?.has_rpki ? ', rpki, origin_rpki' : '') + (S.meta?.has_irr ? ', irr, origin_irr' : '')
     // 并行拉取前缀详情、路径列表与父子段(已知 prng 时), 消除 4 次串行等待。
     const [detRows, pathsRows, relRes] = await Promise.all([
-      q(`SELECT prefix, plen, origin_asn, n_origins${moasCols}${statCols}, n_paths, cc, city, province FROM ${src} WHERE pid=${pid} LIMIT 1`, isStale),
-      q(`SELECT path_arr, path_arr_raw, path_len, n_peers, is_best FROM ${rpList(pathsFileFor(pid))} WHERE pid=${pid} ORDER BY path_len ASC, n_peers DESC`, isStale),
+      lookup(async () => (await prefixRows(prng.start, prng.end, v6)).filter(r => r.pid === pid),
+        () => q(`SELECT prefix, plen, origin_asn, n_origins${moasCols}${statCols}, n_paths, cc, city, province FROM ${src} WHERE pid=${pid} LIMIT 1`, isStale), isStale),
+      pathRows(pid, false, isStale),
       prng ? relData(pid, prng.start, prng.end, v6, isStale) : Promise.resolve(null),
     ])
     if (isStale()) return
@@ -632,8 +670,12 @@ export async function showInsight(pid, prefix) {
 export async function loadRouteServers(pid) {
   const files = (S.meta?.files?.rs_paths_pid || []).filter(e => pid >= e.lo && pid <= e.hi).map(e => e.f)
   if (!files.length) return []
-  const rows = await q(`SELECT ix, rs_asn, collector, path_raw, observations FROM ${rpList(files)}
-    WHERE pid=${pid} ORDER BY ix, rs_asn, collector, path_raw`)
+  const rows = await lookup(async () => (await keyed(files, 'pid', pid,
+    ['ix', 'rs_asn', 'collector', 'path_raw', 'observations']))
+    .sort((a, b) => a.ix.localeCompare(b.ix) || a.rs_asn - b.rs_asn ||
+      a.collector.localeCompare(b.collector) || a.path_raw.localeCompare(b.path_raw)),
+  () => q(`SELECT ix, rs_asn, collector, path_raw, observations FROM ${rpList(files)}
+    WHERE pid=${pid} ORDER BY ix, rs_asn, collector, path_raw`))
   return rows.map(r => ({
     asns: r.path_raw.split(' ').map(Number), peers: r.observations,
     feed: { ix: r.ix, asn: r.rs_asn, collector: r.collector },
@@ -646,7 +688,9 @@ async function loadInsightIrr(pid, rng, v6, isStale) {
   try {
     const src = rpList(irrFilesForRange(rng.start, rng.end, v6))
     const lit = v6 ? (x => `'${x}'::UHUGEINT`) : (x => `${x}`)
-    const rows = await q(`SELECT origin, sources FROM ${src} WHERE ip_start=${lit(rng.start)} AND ip_end=${lit(rng.end)} ORDER BY origin`, isStale)
+    const rows = await lookup(async () => (await keyed(irrFilesForRange(rng.start, rng.end, v6),
+      'pid', pid, ['origin', 'sources'])).sort((a, b) => a.origin - b.origin),
+    () => q(`SELECT origin, sources FROM ${src} WHERE ip_start=${lit(rng.start)} AND ip_end=${lit(rng.end)} ORDER BY origin`, isStale), isStale)
     if (isStale?.()) return
     const objs = rows.map(r => ({ origin: Number(r.origin), sources: Array.from(r.sources || []).map(String) }))
     if (S.insight && S.insight.pid === pid) S.insight = { ...S.insight, irrObjs: objs }
@@ -658,10 +702,17 @@ async function relData(pid, s, e, v6, isStale) {
   const src = rpList(prefixesFilesForRange(s, e, v6))
   const lit = v6 ? (x => `'${x}'::UHUGEINT`) : (x => `${x}`)
   try {
-    return await Promise.all([
+    return await lookup(async () => {
+      const rows = await prefixRows(s, e, v6)
+      return [
+        rows.filter(r => r.pid !== pid && r.ip_start <= s && r.ip_end >= e).slice(0, 12),
+        rows.filter(r => r.pid !== pid && r.ip_start >= s && r.ip_end <= e)
+          .sort((a, b) => Number(a.ip_start - b.ip_start) || a.plen - b.plen).slice(0, 64),
+      ]
+    }, () => Promise.all([
       q(`SELECT pid, prefix, plen FROM ${src} WHERE ip_start <= ${lit(s)} AND ip_end >= ${lit(e)} AND pid <> ${pid} ORDER BY (ip_end-ip_start) ASC LIMIT 12`, isStale),
       q(`SELECT pid, prefix, plen FROM ${src} WHERE ip_start >= ${lit(s)} AND ip_end <= ${lit(e)} AND pid <> ${pid} ORDER BY ip_start LIMIT 64`, isStale),
-    ])
+    ]), isStale)
   } catch (e) { return [[], []] }
 }
 // ── ASN 详情视图(whois 由 Whois.svelte 自取; 这里只算本地 BGP: 通告前缀 + 观测上游) ──────
@@ -677,7 +728,8 @@ export async function showAsn(asn, { prefetchedPrefixes = null, gen = null } = {
   } else if (gen !== _detailGen) {
     return
   }
-  if (!S.ready) { return }
+  await ensureBasic()
+  if (gen !== _detailGen) return
   const isStale = () => gen !== _detailGen
   try {
     // 复用 runSearch 已查好的同 ASN byorigin 行, 避免对同一分片二次查询。
@@ -694,11 +746,14 @@ export async function showAsn(asn, { prefetchedPrefixes = null, gen = null } = {
     const tasks = []
     if (!cachedRows && psFiles.length) {    // 该 ASN 是库内某些前缀的 origin -> 取通告前缀(纯 transit/不在库则为空, 仍展示邻居)
       const from = rpList(psFiles)
-      tasks.push(q(`SELECT pid, prefix, cc, n_paths, best_path FROM ${from} WHERE origin_asn=${asn} ORDER BY n_paths DESC LIMIT 400`, isStale)
+      tasks.push(lookup(async () => (await originRows(psFiles, asn)).slice(0, 400),
+        () => q(`SELECT pid, prefix, cc, n_paths, best_path FROM ${from} WHERE origin_asn=${asn} ORDER BY n_paths DESC LIMIT 400`, isStale), isStale)
         .then(r => { rows = r }))
     }
     if (S.meta?.has_origin_counts) {
-      tasks.push(q(`SELECT n_v4 AS c4, n_v6 AS c6 FROM ${rpList(originCountsFiles())} WHERE origin_asn=${asn}`, isStale)
+      tasks.push(lookup(async () => (await keyed(originCountsFiles(), 'origin_asn', asn, ['n_v4', 'n_v6']))
+        .map(r => ({ c4: r.n_v4, c6: r.n_v6 })),
+      () => q(`SELECT n_v4 AS c4, n_v6 AS c6 FROM ${rpList(originCountsFiles())} WHERE origin_asn=${asn}`, isStale), isStale)
         .then(r => { c4 = Number(r[0]?.c4 || 0); c6 = Number(r[0]?.c6 || 0) }))
     } else if (psFiles.length) {
       const from = rpList(psFiles)
@@ -744,6 +799,11 @@ async function loadPeeringdbForAsn(asn, isStale) {
   const ixAll = peeringdbFiles('pdb_ix')
   const ixlanAll = peeringdbFiles('pdb_ixlan')
   const facAll = peeringdbFiles('pdb_fac')
+  return lookup(() => presence(asn, netFiles, ixFiles, facFiles, ixAll, ixlanAll, facAll),
+    () => presenceSql(asn, netFiles, ixFiles, facFiles, ixAll, ixlanAll, facAll, isStale), isStale)
+}
+
+async function presenceSql(asn, netFiles, ixFiles, facFiles, ixAll, ixlanAll, facAll, isStale) {
   let net = null, ix = [], fac = []
   const tasks = []
   if (netFiles.length) tasks.push(q(`SELECT * FROM ${rpList(netFiles)} WHERE asn=${asn} LIMIT 1`, isStale).then(r => { net = r[0] || null }))
@@ -842,7 +902,8 @@ export async function scanNeighbors(asn, gen = _detailGen) {
       }
       const src = rpList(files)
       // 新旧分片列不同。缺少 v6_only 时不对混合邻接应用 IPv6 专属规则。
-      const rows = await q(`SELECT * FROM ${src} WHERE asn=${asn}`, isStale)
+      const rows = await lookup(() => keyed(files, 'asn', asn),
+        () => q(`SELECT * FROM ${src} WHERE asn=${asn}`, isStale), isStale)
       if (isStale() || S.asnView?.asn !== asn) return
       const acc = new Map()
       for (const r of rows) acc.set(Number(r.neighbor),
@@ -877,7 +938,7 @@ export async function scanNeighbors(asn, gen = _detailGen) {
 // 按代表样本 pid 懒查一条含 (subj,nb) 相邻的路径 -> {path, side}。RelGroup 点开 ℹ 时才调, 不在 ASN 加载时取(不拖慢)。
 export async function loadEvidence(pid, subj, nb) {
   try {
-    const rows = await q(`SELECT path_arr FROM ${rpList(pathsFileFor(pid))} WHERE pid=${pid} ORDER BY path_len ASC`)
+    const rows = await pathRows(pid)
     for (const r of rows) {
       const arr = Array.from(r.path_arr || []).map(Number)
       for (let k = 0; k < arr.length; k++) if (arr[k] === subj) {
@@ -942,7 +1003,7 @@ export function runWhois(input) {
   else return openInRouting(raw)   // as-set / name / text -> 路由分析(不在 WHOIS 范围)
   go('/whois/' + encodeURIComponent(raw))
   // 首页内联「完整详情」= 复用路由页那套抽屉加载(DetailBody 据 S.detailKind 渲染);
-  // whois 视图内这些 loader 已被门控为不改 URL(仍保 /whois/<raw>)。asn/ip 需引擎, loadInsightFor 内部按需 ensureEngine。
+  // whois 视图内这些 loader 已被门控为不改 URL(仍保 /whois/<raw>)。asn/ip 默认用轻量查询。
   if (p.kind === 'domain') showDomain(S.whois.key)     // 纯 RDAP, 不碰引擎
   else loadInsightFor(raw)                             // asn -> showAsn; ip/前缀 -> 覆盖前缀开 insight
 }
@@ -955,7 +1016,7 @@ export async function openInRouting(input) {
   S.view = 'routing'
   S.filters.ip = s
   go('/?q=' + encodeURIComponent(s))
-  try { await ensureEngine() } catch { return }     // 从 WHOIS 跳来时引擎多半还没加载, 先确保就绪
+  try { await ensureBasic() } catch { return }
   const probe = classifyQuery(s)
   if (probe.kind === 'asn') {
     await runSearch(false, { forceOpenAsn: true })     // 显式开 ASN 详情(移动端也开, 且不重复调用 showAsn)
@@ -966,7 +1027,7 @@ export async function openInRouting(input) {
 }
 
 // 在「浮窗」里加载 insight(供 trace 视图点 IP/ASN 用): 不切视图、不改 URL。
-// 先即时置 loading 态(让浮窗带 spinner 弹出), 再 ensureEngine + 加载。ASN→ASN 详情; IP/前缀→找覆盖前缀开 prefix 详情。
+// 先即时置 loading 态(让浮窗带 spinner 弹出), 再加载数据。ASN→ASN 详情; IP/前缀→找覆盖前缀开 prefix 详情。
 export async function loadInsightFor(query) {
   const s = String(query || '').trim()
   if (!s) return
@@ -975,8 +1036,8 @@ export async function loadInsightFor(query) {
   if (probe.kind === 'asn') { S.detailKind = 'asn'; S.insight = null; S.selectedPid = null; S.asnView = { asn: probe.asn, name: asnName(probe.asn), loading: true } }
   else if (probe.kind === 'ipv4' || probe.kind === 'ipv6') { S.detailKind = 'prefix'; S.asnView = null; S.insight = { loading: true } }
   else return
-  try { await ensureEngine() } catch { if (gen === _detailGen) S.insight = { error: t('query_failed') }; return }
-  if (!S.ready || gen !== _detailGen) return
+  try { await ensureBasic() } catch { if (gen === _detailGen) S.insight = { error: t('query_failed') }; return }
+  if (gen !== _detailGen) return
   if (probe.kind === 'asn') { showAsn(probe.asn, { gen }); return }
   const v6 = probe.kind === 'ipv6'
   let m
@@ -1017,8 +1078,16 @@ async function loadBareIrr(ip, v6, isStale) {
     const lit = v6 ? (x => `'${x}'::UHUGEINT`) : (x => `${x}`)
     const cover = `${src} WHERE ip_start <= ${lit(r.start)} AND ip_end >= ${lit(r.end)}`
     // 只保留最具体那一档(range 宽度最小)的 route 对象, 避免混入 /8 这类超大母段。
-    const rows = await q(`SELECT origin, sources FROM ${cover}
-      AND (ip_end - ip_start) = (SELECT min(ip_end - ip_start) FROM ${cover}) ORDER BY origin`, isStale)
+    const rows = await lookup(async () => {
+      const rows = await read(irrFilesForRange(r.start, r.end, v6), {
+        range: { start: r.start, end: r.end }, columns: ['ip_start', 'ip_end', 'prefix', 'origin', 'sources'],
+      })
+      const covers = rows.filter(x => x.ip_start <= r.start && x.ip_end >= r.end)
+      const span = x => x.ip_end - x.ip_start
+      covers.sort((a, b) => Number(span(a) - span(b)) || a.origin - b.origin)
+      return covers.filter(x => span(x) === span(covers[0]))
+    }, () => q(`SELECT origin, sources FROM ${cover}
+      AND (ip_end - ip_start) = (SELECT min(ip_end - ip_start) FROM ${cover}) ORDER BY origin`, isStale), isStale)
     if (isStale?.()) return
     const objs = rows.map(r0 => ({ origin: Number(r0.origin), sources: Array.from(r0.sources || []).map(String) }))
     if (S.insight?.bareIp === ip && objs.length) S.insight = { ...S.insight, irrObjs: objs }
@@ -1092,8 +1161,10 @@ export async function loadIxpList() {
   }
   S.ixp = { ...S.ixp, loading: true, error: '' }
   try {
-    const rows = await q(`SELECT ix_id, name, aka, name_long, city, country, region_continent, net_count, fac_count, proto_ipv6, website, url_stats
-      FROM ${rpList(files)} ORDER BY net_count DESC, name`)
+    const rows = await lookup(async () => (await read(files))
+      .sort((a, b) => b.net_count - a.net_count || String(a.name).localeCompare(b.name)),
+    () => q(`SELECT ix_id, name, aka, name_long, city, country, region_continent, net_count, fac_count, proto_ipv6, website, url_stats
+      FROM ${rpList(files)} ORDER BY net_count DESC, name`))
     S.ixp = { ...S.ixp, rows, loading: false, error: '' }
   } catch (e) {
     S.ixp = { ...S.ixp, rows: [], loading: false, error: e.message }
@@ -1277,7 +1348,9 @@ async function openPrefixByString(s) {
   const src = rpList(prefixesFilesForRange(r.start, r.end, v6))
   const lit = v6 ? (x => `'${x}'::UHUGEINT`) : (x => `${x}`)
   try {
-    const rows = await q(`SELECT pid, prefix FROM ${src} WHERE ip_start=${lit(r.start)} AND ip_end=${lit(r.end)} ORDER BY n_paths DESC LIMIT 1`)
+    const rows = await lookup(async () => (await prefixRows(r.start, r.end, v6))
+      .filter(x => x.ip_start === r.start && x.ip_end === r.end),
+    () => q(`SELECT pid, prefix FROM ${src} WHERE ip_start=${lit(r.start)} AND ip_end=${lit(r.end)} ORDER BY n_paths DESC LIMIT 1`))
     if (rows[0]) { showInsight(rows[0].pid, rows[0].prefix); return }
   } catch (e) { /* 无精确匹配, 落到下面的裸 IP 判定 */ }
   // 无精确前缀 + 左侧子网表也无任何覆盖行 = 库内完全无覆盖 -> 直接开「裸 IP」抽屉(仅 WHOIS/RDAP/IRR)。
@@ -1351,13 +1424,14 @@ export async function applyRoute({ initial = false } = {}) {
       S.notFound = { target: decodeURIComponent(location.pathname) }
       return
     }
-    // 路由分析需 DuckDB 引擎: 懒加载(首次), 就绪后再跑下面的 runSearch/runDns/runAsSet。失败则 S.fatal 已置, 直接退出。
-    try { await ensureEngine() } catch { return }
+    try { await ensureBasic() } catch { S.loading = false; return }
+    S.loading = false
     if (features.peeringdb && (path === 'ixp' || path.startsWith('ixp/'))) {
       const id = path.startsWith('ixp/') ? Number(path.slice(4)) : null
       await openIxpBrowser(id)
     } else if (path === 'advanced') {              // /advanced -> 路由分析空落地页(peeras 让出 / 给 WHOIS 首页后的去处)
       closeDetailState()
+      try { await ensureEngine() } catch { return }
       await runSearch()
     } else if (path.startsWith('asset/')) {        // /asset/<as-set 键> -> 左侧嵌套列表
       const key = decodeURIComponent(path.slice(6))
