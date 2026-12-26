@@ -3,7 +3,7 @@
   import { tick } from 'svelte'
   import Fa from 'svelte-fa'
   import { iNet, iClose, iZoomIn, iZoomOut, iCopy, iDownload, iCheck } from '../lib/icons.js'
-  import { truncToTier1, asnName, isTier1, flagSrc, stripRsAsn } from '../lib/bgp.js'
+  import { truncToTier1, asnName, asnLogo, isTier1, flagSrc, stripRsAsn } from '../lib/bgp.js'
   import { loadRouteServers, loadIxpList, openIxpBrowser, showAsn } from '../lib/queries.js'
   let { rec } = $props()
   const goKey = (e, asn) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); showAsn(asn) } }
@@ -133,7 +133,7 @@
     clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg')
     const src = live.querySelectorAll('*'), dst = clone.querySelectorAll('*')
     for (let i = 0; i < src.length; i++) {
-      if (src[i].closest?.('foreignObject')) continue
+      if (src[i].closest?.('foreignObject') || src[i].closest?.('defs')) continue
       const cs = getComputedStyle(src[i])
       let s = ''
       for (const p of EXPORT_PROPS) { const v = cs.getPropertyValue(p); if (v && v !== 'normal') s += `${p}:${v};` }
@@ -289,6 +289,17 @@
       if (_mctx) { _mctx.font = font; return _mctx.measureText(str).width }
     }
     return str.length * 6.5
+  }
+  function fitText(str, maxW, font) {
+    if (!str) return ''
+    if (textW(str, font) <= maxW) return str
+    let lo = 1, hi = str.length
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1
+      if (textW(str.slice(0, mid) + '…', font) <= maxW) lo = mid
+      else hi = mid - 1
+    }
+    return str.slice(0, lo) + '…'
   }
   function openIx(ev, id) {
     ev.stopPropagation()
@@ -465,10 +476,37 @@
     for (const a of asns) Y[a] = HEAD + ROWG / 2 + rowOf[a] * rowP + NH / 2
     let W = maxD * colP + NW + 2 * pad, H = HEAD + ROWG + (maxRow + 1) * rowP
     // ── 框: 每个 (asn, 距离) 各画一个单列框。同一 AS 的各列因共享一行(Y[asn]) 而天然落在同一行。 ──
+    const LOGO_W = 16, LOGO_GAP = 5, BOX_PAD = 8
+    const MAX_LOGO_TEXT_W = NW - BOX_PAD * 2 - LOGO_W - LOGO_GAP
+    // 先算各 ASN 的 logo/文案宽度并按列汇总最大宽, 让同一列所有带 logo 节点左右两端对齐且整组居中
+    const asnInfo = new Map()
+    const colMaxTw = {}
+    for (const asn of asns) {
+      const origin = originSet.has(asn), t1 = isTier1(asn, v6), name = asnName(asn)
+      const logo = asnLogo(asn)
+      const label = fitText(name, logo ? MAX_LOGO_TEXT_W : (NW - BOX_PAD * 2), '10px system-ui, sans-serif')
+      let tw = 0
+      if (logo) {
+        const w1 = textW('AS' + asn, '700 11px ui-monospace, monospace')
+        const w2 = label ? textW(label, '10px system-ui, sans-serif') : 0
+        tw = Math.min(MAX_LOGO_TEXT_W, Math.max(w1, w2))
+        for (const d of cellD.get(asn)) colMaxTw[d] = Math.max(colMaxTw[d] || 0, tw)
+      }
+      asnInfo.set(asn, { origin, t1, name, label, logo, tw })
+    }
     const boxes = [], cellY = Y
     for (const asn of asns) {
-      const y = Y[asn], origin = originSet.has(asn), t1 = isTier1(asn, v6), name = asnName(asn)
-      for (const d of cellD.get(asn)) boxes.push({ asn, ck: asn + ':' + d, x: cx(d), y, origin, t1, name })
+      const y = Y[asn], info = asnInfo.get(asn)
+      for (const d of cellD.get(asn)) {
+        let lx = 0, tx = 0
+        if (info.logo) {
+          // 同一列共享最大内容宽并整体居中: logo 齐左纵线, 两行文字紧贴 logo 右侧左对齐
+          const groupW = LOGO_W + LOGO_GAP + (colMaxTw[d] || info.tw)
+          lx = -groupW / 2
+          tx = lx + LOGO_W + LOGO_GAP
+        }
+        boxes.push({ asn, ck: asn + ':' + d, x: cx(d), y, ...info, lx, tx })
+      }
     }
     // ── 边: 接在格子两侧(上游出左侧、下游进右侧)。一般跨 1 列; prepend 折叠后那条上游边跨多列 ⇒ 虚线 ×span。 ──
     const edges = []
@@ -571,19 +609,35 @@
       {#if e.pre}<text class="gprelbl" x={e.mx} y={e.my - 5}>×{e.rep}</text>{/if}
     </g>
   {/snippet}
-  {#snippet node(b, dim, hot)}
+  {#snippet node(b, dim, hot, clipId)}
     <g class="gnode nav" class:origin={b.origin} class:tier1={b.t1} class:hilite={hot} class:armed={selected === b.asn} class:gdimnode={dim}
       role="button" tabindex="0" aria-label="AS{b.asn}"
       onclick={(ev) => onNodeClick(ev, b.asn)} onkeydown={(ev) => goKey(ev, b.asn)}
       onmouseenter={() => hovered = b.asn} onmouseleave={() => { if (hovered === b.asn) hovered = null }}
       onfocus={() => hovered = b.asn} onblur={() => { if (hovered === b.asn) hovered = null }}>
-      <rect x={b.x - NW / 2} y={b.y - NH / 2} width={NW} height={NH} rx="5" />
-      <text x={b.x} y={b.y - 3} class="gas">AS{b.asn}{b.t1 ? ' ★' : ''}</text>
-      {#if b.name}<text x={b.x} y={b.y + 10} class="gnm">{b.name.slice(0, 15)}</text>{/if}
+      <rect class="gbox" x={b.x - NW / 2} y={b.y - NH / 2} width={NW} height={NH} rx="5" />
+      {#if b.logo}
+        {@const ix = b.x + b.lx}
+        {@const iy = b.y - 8}
+        {@const tx = b.x + b.tx}
+        {#if b.logo.lightBg || b.logo.darkBg}
+          <rect class="glogo-bg" class:lbg={b.logo.lightBg} class:dbg={b.logo.darkBg} x={ix - 1} y={iy - 1} width="18" height="18" rx="3.5" />
+        {/if}
+        <image class="glogo" href={b.logo.src} x={ix} y={iy} width="16" height="16" preserveAspectRatio="xMidYMid meet" clip-path="url(#{clipId})" />
+        <text x={tx} y={b.label ? b.y - 3 : b.y + 0.5} class="gas gleft">AS{b.asn}</text>
+        {#if b.label}<text x={tx} y={b.y + 10} class="gnm gleft">{b.label}</text>{/if}
+      {:else}
+        <text x={b.x} y={b.label ? b.y - 3 : b.y + 0.5} class="gas">AS{b.asn}</text>
+        {#if b.label}<text x={b.x} y={b.y + 10} class="gnm">{b.label}</text>{/if}
+      {/if}
     </g>
   {/snippet}
-  {#snippet board(sc)}
+  {#snippet board(sc, key)}
+    {@const clipId = `glogo-clip-${key}`}
     <svg viewBox="0 0 {g.W} {g.H}" width={g.W * sc} height={g.H * sc} class="pathsvg" class:hovering={!!hoverSet}>
+      <defs>
+        <clipPath id={clipId} clipPathUnits="objectBoundingBox"><rect width="1" height="1" rx="0.18" ry="0.18" /></clipPath>
+      </defs>
       <!-- 距离轴: 每列一条淡竖线 + 到 origin 的跳数标签 -->
       {#each g.axis as ax}
         <line class="gaxis" x1={ax.x} y1="18" x2={ax.x} y2={g.H} />
@@ -598,13 +652,13 @@
       {#if hoverSet}
         <!-- hover 分层重绘: 虚化边/节点(底) → 高亮边(中) → 权重 → 路径节点 → 当前节点(顶), 防遮挡 -->
         {#each g.edges as e}{#if !hoverSet.has(e.key)}{@render edge(e, true, false)}{/if}{/each}
-        {#each g.boxes as b}{#if !hoverCells?.has(b.ck)}{@render node(b, true, false)}{/if}{/each}
+        {#each g.boxes as b}{#if !hoverCells?.has(b.ck)}{@render node(b, true, false, clipId)}{/if}{/each}
         {#each g.edges as e}{#if hoverSet.has(e.key)}{@render edge(e, false, true)}{/if}{/each}
-        {#each g.boxes as b}{#if hoverCells?.has(b.ck) && active !== b.asn}{@render node(b, false, false)}{/if}{/each}
-        {#each g.boxes as b}{#if active === b.asn}{@render node(b, false, true)}{/if}{/each}
+        {#each g.boxes as b}{#if hoverCells?.has(b.ck) && active !== b.asn}{@render node(b, false, false, clipId)}{/if}{/each}
+        {#each g.boxes as b}{#if active === b.asn}{@render node(b, false, true, clipId)}{/if}{/each}
       {:else}
         {#each g.edges as e}{@render edge(e, false, false)}{/each}
-        {#each g.boxes as b}{@render node(b, false, false)}{/each}
+        {#each g.boxes as b}{@render node(b, false, false, clipId)}{/each}
       {/if}
       {#each g.endpoints as end}
         {@const top = end.y - end.height / 2}
@@ -655,7 +709,7 @@
     <!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
     <div class="graphwrap" class:grabbing={!!pan} onclick={onBgClick}
          onpointerdown={onPanDown} onpointermove={onPanMove} onpointerup={onPanUp} onpointercancel={onPanUp}>
-      {@render board(1)}
+      {@render board(1, 'in')}
     </div>
   </div>
 
@@ -666,7 +720,7 @@
       <!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
       <div class="gscroll" bind:this={fwrap} class:grabbing={dragging} onclick={onBgClick}
            onpointerdown={mDown} onpointermove={mMove} onpointerup={mUp} onpointercancel={mUp} onwheel={onWheel}>
-        <div class="gcenter">{@render board(zoom)}</div>
+        <div class="gcenter">{@render board(zoom, 'fs')}</div>
       </div>
       <div class="gctrls">
         {#if hasRs}{@render rsSwitch()}{/if}
@@ -781,18 +835,22 @@
   .gaxis { stroke: var(--line); stroke-width: 1; opacity: .5; }
   .gaxlbl { font: 10px var(--mono); fill: var(--muted); text-anchor: middle; }
   /* 统一着色: 非 Tier-1 一律中性色, 仅 Tier-1(下方覆盖)与 origin 上色 */
-  .gnode rect { fill: var(--bg); stroke: var(--muted); stroke-width: 1.4; }
+  .gnode rect.gbox { fill: var(--bg); stroke: var(--muted); stroke-width: 1.4; }
+  .glogo-bg { stroke: none; fill: transparent; }
+  .glogo-bg.lbg { fill: var(--logo-lbg); }
+  .glogo-bg.dbg { fill: var(--logo-dbg); }
   .gnode.nav { cursor: pointer; }
-  .gnode.nav:hover rect { stroke: var(--accent); stroke-width: 2.2; }
+  .gnode.nav:hover rect.gbox { stroke: var(--accent); stroke-width: 2.2; }
   .gnode.nav:focus { outline: none; }
   .gnode.nav:focus-visible { outline: none; }
-  .gnode.nav:focus-visible rect { stroke: var(--accent); stroke-width: 2.6; }
+  .gnode.nav:focus-visible rect.gbox { stroke: var(--accent); stroke-width: 2.6; }
   .gnode :global(.gas) { font: 700 11px var(--mono); fill: var(--fg); text-anchor: middle; dominant-baseline: middle; }
   .gnode :global(.gnm) { font: 10px var(--sans); fill: var(--muted); text-anchor: middle; }
-  .gnode.tier1 rect { stroke: var(--signal); stroke-width: 2.6; }
+  .gnode :global(.gleft) { text-anchor: start; }
+  .gnode.tier1 rect.gbox { stroke: var(--signal); stroke-width: 2.6; }
   .gnode.tier1 :global(.gas) { fill: var(--signal); }
-  .gnode.origin rect { fill: color-mix(in srgb, var(--accent) 14%, var(--bg)); stroke: var(--accent); stroke-width: 2; }
-  .gnode.hilite rect { stroke: var(--accent); stroke-width: 2.6; }
+  .gnode.origin rect.gbox { fill: color-mix(in srgb, var(--accent) 14%, var(--bg)); stroke: var(--accent); stroke-width: 2; }
+  .gnode.hilite rect.gbox { stroke: var(--accent); stroke-width: 2.6; }
   /* armed = 已选中, 再点一次即跳转: 实心强调 + 虚线描边提示"待跳转" */
-  .gnode.armed rect { fill: color-mix(in srgb, var(--accent) 22%, var(--bg)); stroke: var(--accent); stroke-width: 3; stroke-dasharray: 4 3; }
+  .gnode.armed rect.gbox { fill: color-mix(in srgb, var(--accent) 22%, var(--bg)); stroke: var(--accent); stroke-width: 3; stroke-dasharray: 4 3; }
 </style>

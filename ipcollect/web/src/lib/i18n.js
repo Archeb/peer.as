@@ -40,8 +40,8 @@ export const STRINGS = {
     exp_match_peers: '匹配 peer 观测', exp_observed_peers: '全部已导出 peer 观测', exp_match_share: '匹配观测占比',
     no_cover: '库内无前缀覆盖该 IP', query_failed: '查询失败',
     no_visible_path: '库内无可见路径：该 IP 未被任何采集点观测到。',
-    paths_all: '全部去重路径', sup: '更大段（母段）', sub: '更小段（更具体段）', none_in_db: '库内无',
-    graph_title: '路由图 · origin → 上游 / Tier-1', segs_title: '本前缀在此地实际路由的子段（CIDR）',
+    paths_all: '全部去重路径', sup: '更大段', sub: '更小段', none_in_db: '库内无',
+    graph_title: '路由图', segs_title: '本前缀在此地实际路由的子段（CIDR）',
     peers: 'peer 观测', distinct: '去重路径', subnet_done: '匹配前缀', global: '全表',
     moas: '多源', moas_origins: '该前缀的所有 origin AS', moas_note: '此前缀被多个 origin AS 同时通告（MOAS）',
     // RPKI ROA / IRR 路由起源验证
@@ -80,7 +80,7 @@ export const STRINGS = {
     asn_neigh_btn: '全表扫描邻居',
     asn_neigh_note: '扫描全表 AS_PATH 求该 ASN 两侧邻居并分类，较慢。',
     asn_scanned: '扫描了 {n} 条前缀记录', asn_capped: '（已截断）', asn_neigh_pre: '基于全网观测路径',
-    whois_open: '查看该 ASN 的 WHOIS 详情', whois_title: 'WHOIS / 注册信息（RDAP）', whois_src: '来源', whois_more: '展开', whois_none: '无注册信息',
+    whois_open: '查看该 ASN 的 WHOIS 详情', whois_title: 'WHOIS', whois_src: '来源', whois_more: '展开', whois_none: '无注册信息',
     // ── 视图导航 + WHOIS·RDAP 独立视图 ──
     home: '回到首页', nav_views: '视图', nav_routing: 'BGP 观测', nav_whois: '首页', nav_probe: 'IP 探测', nav_networks: '网络目录', nav_ix_dir: 'IX 目录', nav_ixp: 'IXP',
     probe_pin: '在首页显示探测结果', probe_unpin: '不在首页显示探测结果',
@@ -194,8 +194,8 @@ export const STRINGS = {
     nf_target: 'Requested', nf_you: 'you', nf_edge: 'edge', nf_reached: 'reached', nf_noresp: 'no response',
     no_cover: 'no prefix covers this IP', query_failed: 'Query failed',
     no_visible_path: 'No visible path: this IP is not observed by any collector.',
-    paths_all: 'All distinct paths', sup: 'Larger (covering)', sub: 'More specific', none_in_db: 'none in DB',
-    graph_title: 'Route graph · origin → upstream / Tier-1', segs_title: 'Segments actually routed here (CIDR)',
+    paths_all: 'All distinct paths', sup: 'Larger', sub: 'More specific', none_in_db: 'none in DB',
+    graph_title: 'Route graph', segs_title: 'Segments actually routed here (CIDR)',
     peers: 'peer obs', distinct: 'distinct paths', subnet_done: 'matching prefixes', global: 'global',
     moas: 'MOAS', moas_origins: 'all origin ASes of this prefix', moas_note: 'This prefix is announced by multiple origin ASes (MOAS)',
     // RPKI ROA / IRR route-origin validation
@@ -234,7 +234,7 @@ export const STRINGS = {
     asn_neigh_btn: 'Scan neighbors (full table)',
     asn_neigh_note: 'Scans all AS_PATHs for neighbors on both sides of this ASN and classifies them — slow.',
     asn_scanned: 'scanned {n} prefix records', asn_capped: ' (capped)', asn_neigh_pre: 'from all observed paths',
-    whois_open: 'Open WHOIS detail for this ASN', whois_title: 'WHOIS / registration (RDAP)', whois_src: 'source', whois_more: 'expand', whois_none: 'no registration data',
+    whois_open: 'Open WHOIS detail for this ASN', whois_title: 'WHOIS', whois_src: 'source', whois_more: 'expand', whois_none: 'no registration data',
     // ── view nav + WHOIS·RDAP standalone view ──
     home: 'Home', nav_views: 'Views', nav_routing: 'BGP Insight', nav_whois: 'Home', nav_probe: 'IP Probe', nav_networks: 'Networks', nav_ix_dir: 'IX Directory', nav_ixp: 'IXPs',
     probe_pin: 'Show probe on home', probe_unpin: 'Hide probe from home',

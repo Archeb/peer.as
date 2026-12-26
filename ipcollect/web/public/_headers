@@ -10,6 +10,11 @@
 /assets/*
   Cache-Control: public, max-age=31536000, immutable
 
+/flags/*
+  Cache-Control: public, max-age=604800, stale-while-revalidate=2592000
+/logos/*
+  Cache-Control: public, max-age=604800, stale-while-revalidate=2592000
+
 # Static Parquet (large). The frontend appends ?v=<data-version> to every URL,
 # so a rebuild changes the URL and busts caches — long caching here is safe and
 # also lets CF edge serve Range partial reads.

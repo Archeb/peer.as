@@ -1,6 +1,7 @@
 // AS_PATH / ASN / geo 纯逻辑 (从 web_ref/app.js 移植)。读 S.meta / S.lang 故有响应性。
 import { S } from './store.svelte.js'
-import { SITE } from './site.js'
+import { SITE, features } from './site.js'
+import { ASN_LOGO, OP_LOGO, LIGHT_BG_LOGOS, DARK_BG_LOGOS } from './asn-logos.js'
 
 export { ip2int, ip6ToBig, int2ip, ip2range, ip6Range } from './ip.js'
 import { int2ip, ip2range, ip6Range } from './ip.js'
@@ -87,6 +88,21 @@ export function flagSrc(cc) {
   cc = String(cc || '').trim().toLowerCase()
   if (!/^[a-z]{2}$/.test(cc) || cc === 'tw') return ''
   return `flags/${cc}.png`
+}
+
+// ASN 品牌 logo(本地 public/logos/<slug>.png, 离线抓取官网 favicon)。
+// 优先按 ASN 精确映射(ASN_LOGO), 未命中再按 op 分类兜底(三大运营商省网自动共享主 logo)。
+// dn42 站(features.asnLogos=false)一律返回 null。
+export function asnLogo(a) {
+  if (!features.asnLogos || a == null || a === '') return null
+  const slug = ASN_LOGO[String(a)] || OP_LOGO[opOf(a)]
+  if (!slug) return null
+  return {
+    slug,
+    src: `logos/${slug}.png`,
+    lightBg: LIGHT_BG_LOGOS.has(slug),
+    darkBg: DARK_BG_LOGOS.has(slug),
+  }
 }
 
 // 低可见阈值按 family 取(v6 全网 peer 数远少, 自有 dfz_ref_v6)。

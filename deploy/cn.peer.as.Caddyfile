@@ -48,7 +48,7 @@
 	header @sw Cache-Control "no-cache"
 	@datajson path /data/asnames.json /data/asnorg.json /data/cities.json
 	header @datajson Cache-Control "public, max-age=31536000, immutable"
-	@static_media path /flags/* /favicon.svg /icons.svg /dmit.svg /icon-*.png /apple-touch-icon.png
+	@static_media path /flags/* /logos/* /favicon.svg /icons.svg /dmit.svg /icon-*.png /apple-touch-icon.png
 	header @static_media Cache-Control "public, max-age=604800, stale-while-revalidate=2592000"
 	@manifest path /manifest.webmanifest
 	header @manifest Cache-Control "public, max-age=86400, stale-while-revalidate=604800"

@@ -8,6 +8,9 @@ Feature-level changelog for PEER.AS. Only **user-facing functional changes** are
 
 ## 2026-12-27
 
+- **为常见运营商、云厂商及全球头部网络补充公司 logo。** 在列表页 `origin asn` 列开头、前缀详情标题地理位置后及路由图节点框左侧显示本地自托管的品牌图标（约 130+ 品牌、覆盖 340+ 常见 ASN，明暗主题自适应），并简化路由图节点框（移除 Tier-1 星标）。
+  **Added company logos for major carriers, cloud providers, and top global networks.** Self-hosted brand favicons (130+ brands covering 340+ common ASNs, with light/dark theme contrast adaptation) now appear before `origin asn` in the results table, after the geo location in prefix detail headers, and inside route-graph nodes (with Tier-1 stars removed from graph boxes).
+
 - **支持按 IX Route Server 检索路由并在 IXP 页面查看可见路由。** 在 AS_PATH 搜索框中支持 `ix:*`、`ix:<名称>`、`rs:<ASN>` 语法（可与路径及地区条件组合），同时在已采集的 31 家 IXP 详情页直接展示 RS 可见路由表（含前缀、Origin ASN 及从 RS 观测到的路径）。
   **Added IX Route Server search syntax and RS-observed routes on IXP pages.** Search by `ix:*`, `ix:<name>`, or `rs:<ASN>` in the AS_PATH filter (combinable with path and region filters), and browse RS-observed prefixes, origin ASNs, and RS-visible paths directly on all 31 supported IXP detail pages.
 

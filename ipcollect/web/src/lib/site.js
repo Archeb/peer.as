@@ -18,6 +18,7 @@ const PROFILES = {
     whoisView: true,   // 侧栏「WHOIS·RDAP」独立查询视图(直查任意 ASN/IP/前缀/域名注册信息)
     routeTrace: true,  // 「全球路由跟踪」视图(globalping MTR + 自有 IP 库, 3D 地球可视化)
     peeringdb: true,   // PeeringDB/IXP 浏览器 + ASN peering 画像
+    asnLogos: true,    // ASN 品牌 logo(本地静态 favicon, 仅公网 peeras)
   },
   dn42: {
     geo: false,
@@ -27,6 +28,7 @@ const PROFILES = {
     whoisView: false,  // dn42 关掉独立 WHOIS 视图(no-op): 域名/ASN 信息仍由详情面板 registry whois 提供, 不另立公网式入口
     routeTrace: false, // dn42 无 globalping 监测点覆盖 -> 关掉全球路由跟踪视图
     peeringdb: false,
+    asnLogos: false,
   },
 }
 

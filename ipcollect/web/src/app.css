@@ -9,6 +9,7 @@
   --accent: #0d9488; --accent-h: #0f766e; --accent-fg: #ffffff; --accent-dim: rgba(13, 148, 136, .12);
   --signal: #d97706; --link: #0b7285; --code: #0c5b52; --inbg: #ffffff;
   --rowhover: #f0f5f7; --hit: rgba(217, 119, 6, .09); --hit-h: rgba(217, 119, 6, .15);
+  --logo-lbg: transparent; --logo-dbg: rgba(15, 23, 42, .82);
   --sans: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   --mono: ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, "Liberation Mono", monospace;
 }
@@ -19,6 +20,7 @@
     --accent: #2dd4bf; --accent-h: #5eead4; --accent-fg: #04201c; --accent-dim: rgba(45, 212, 191, .16);
     --signal: #fbbf24; --link: #5eead4; --code: #9fe7dc; --inbg: #0d131c;
     --rowhover: #101b2a; --hit: rgba(251, 191, 36, .10); --hit-h: rgba(251, 191, 36, .17);
+    --logo-lbg: rgba(241, 245, 249, .92); --logo-dbg: transparent;
   }
 }
 :root[data-theme=dark] { color-scheme: dark;
@@ -27,6 +29,7 @@
   --accent: #2dd4bf; --accent-h: #5eead4; --accent-fg: #04201c; --accent-dim: rgba(45, 212, 191, .16);
   --signal: #fbbf24; --link: #5eead4; --code: #9fe7dc; --inbg: #0d131c;
   --rowhover: #101b2a; --hit: rgba(251, 191, 36, .10); --hit-h: rgba(251, 191, 36, .17);
+  --logo-lbg: rgba(241, 245, 249, .92); --logo-dbg: transparent;
 }
 
 /* ── "Blue Archive" 主题 ────────────────────────────────────────────────
@@ -43,6 +46,7 @@
   --accent2: #ff6fae; --accent2-h: #ff4f9c; --accent2-fg: #ffffff; --accent2-dim: rgba(255, 111, 174, .16);
   --signal: #f5a623; --link: #0093c4; --code: #0e7490; --inbg: #ffffff;
   --rowhover: #e6f7fc; --hit: rgba(245, 166, 35, .10); --hit-h: rgba(245, 166, 35, .18);
+  --logo-lbg: transparent; --logo-dbg: rgba(15, 23, 42, .82);
 }
 
 /* 结构层: 仅 BA 主题生效。提高优先级(:root[...] 后代选择器)以压过组件作用域样式。 */

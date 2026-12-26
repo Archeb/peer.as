@@ -109,7 +109,7 @@
             <td class="pfx">
               <span class="chev"><Fa icon={sel ? iChevD : iChevR} /></span>{r.prefix}
             </td>
-            <td><AsnTag asn={r.origin_asn} /><OriginStatus rpki={r.rpki} irr={r.irr} />{#if r.n_origins > 1}<span class="badge b-moas moas" title={t('moas_note')}>{t('moas')} {r.n_origins}</span>{/if}</td>
+            <td><span class="origcell"><AsnTag asn={r.origin_asn} logo /><OriginStatus rpki={r.rpki} irr={r.irr} />{#if r.n_origins > 1}<span class="badge b-moas moas" title={t('moas_note')}>{t('moas')} {r.n_origins}</span>{/if}</span></td>
             <td class="loc">{loc(r)}</td>
             <td class="num">
               <span class="np">{r.n_paths ?? 0}</span>
@@ -187,6 +187,7 @@
   .pfx { font-family: var(--mono); color: var(--link); }
   .chev { color: var(--muted); font-size: 9px; margin-right: 7px; display: inline-block; width: 8px; }
   tr.selected .chev, tr.prow:hover .chev { color: var(--accent); }
+  .origcell { display: inline-flex; align-items: center; vertical-align: middle; }
   .loc { color: var(--fg); }
   .np { font-family: var(--mono); }
   .lv { padding: 0 5px; font-size: 9px; }

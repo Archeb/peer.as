@@ -10,7 +10,7 @@
   import Fa from 'svelte-fa'
   import { S } from '../lib/store.svelte.js'
   import { t } from '../lib/i18n.js'
-  import { compilePathQuery, asnName } from '../lib/bgp.js'
+  import { compilePathQuery, asnName, asnLogo } from '../lib/bgp.js'
   import { holderOrg } from '../lib/rdap.js'
   import { showInsight, showAsn } from '../lib/queries.js'
   import { iStar, iUp, iDown, iSpinner } from '../lib/icons.js'
@@ -37,6 +37,7 @@
   // 库内无前缀覆盖该 IP(bareIp): 只渲染 WHOIS/RDAP/IRR, BGP 路径/路由图/父子段全部换成占位。
   let bare = $derived(!!ins?.bareIp)
   let subj = $derived(ins?.prefix || ins?.bareIp || '')   // WHOIS/holder 查询主体: 前缀或裸 IP
+  let originLogo = $derived(!bare && ins?.origin_asn ? asnLogo(ins.origin_asn) : null)
   // IRR 来源库权威性(RIR 直营=权威绿; 第三方=中性灰)。
   let irrAuth = $derived(new Set(S.meta?.irr?.authoritative || []))
   const isAuth = s => irrAuth.has(String(s).toUpperCase())
@@ -79,7 +80,19 @@
 {:else if ins?.error}
   <div class="dload err">{ins.error}</div>
 {:else if ins}
-  <h2>{subj} {#if bare}<span class="loc">· {t('no_cover')}</span>{:else if ins.loc}<span class="loc">· {ins.loc}</span>{/if}</h2>
+  <h2 class="dh2">
+    <span>{subj}</span>
+    {#if bare}
+      <span class="loc">· {t('no_cover')}</span>
+    {:else}
+      {#if ins.loc}<span class="loc">· {ins.loc}</span>{/if}
+      {#if originLogo}
+        <button type="button" class="hlogo-btn" onclick={() => showAsn(ins.origin_asn)} title="AS{ins.origin_asn}{ins.origin_name ? ` · ${ins.origin_name}` : ''}">
+          <img class="hlogo" class:lbg={originLogo.lightBg} class:dbg={originLogo.darkBg} src={originLogo.src} alt="" width="16" height="16" decoding="async" />
+        </button>
+      {/if}
+    {/if}
+  </h2>
   {#if !bare}
   <div class="pill">
     origin asn <button class="originlink" onclick={() => showAsn(ins.origin_asn)} disabled={!ins.origin_asn}><b>{ins.origin_asn || ''}</b>{ins.origin_name ? ` (${ins.origin_name})` : ''}</button><OriginStatus rpki={ins.rpki} irr={ins.irr} unknown />
@@ -209,7 +222,12 @@
     color: var(--muted); font-size: 12.5px; background: var(--alt); border: 1px solid var(--line); border-radius: 8px;
   }
   h2 { font: 600 15px var(--mono); margin: 0 0 7px; color: var(--fg); }
+  h2.dh2 { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
   h2 .loc { color: var(--muted); font-weight: 400; font-size: 13px; font-family: var(--sans); }
+  .hlogo-btn { display: inline-flex; align-items: center; justify-content: center; background: transparent; border: 0; padding: 0; margin: 0; cursor: pointer; line-height: 0; }
+  .hlogo { width: 16px; height: 16px; border-radius: 3px; object-fit: contain; display: block; }
+  .hlogo.lbg { background: var(--logo-lbg); padding: 1px; box-sizing: border-box; }
+  .hlogo.dbg { background: var(--logo-dbg); padding: 1px; box-sizing: border-box; }
   .pill { font-size: 11.5px; color: var(--muted); margin-bottom: 6px; line-height: 1.7; }
   .pill b { color: var(--fg); font-family: var(--mono); }
   .pill.holder { color: var(--fg); font-size: 12.5px; font-family: var(--sans); margin-top: -2px; }

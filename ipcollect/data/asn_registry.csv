@@ -11,7 +11,7 @@ asn,name,name_en,op
 # ── 中国电信 ──
 4809,电信CN2,,电信
 23764,电信CTGNet,,电信
-4134,电信163(ChinaNet),,电信
+4134,电信163,ChinaNet,电信
 4812,上海电信,Shanghai Telecom,电信
 4847,北京电信,Beijing Telecom,电信
 # ── 中国联通 ──
@@ -53,6 +53,7 @@ asn,name,name_en,op
 701,Verizon,Verizon,国际
 7018,AT&T,AT&T,国际
 3320,DTAG,Deutsche Telekom,国际
+6461,ZAYO,ZAYO,国际
 137409,GSL,Global Secure Layer,国际
 # ── 云 / IDC 厂商(op=IDC,无专属配色)──
 # 国内云
