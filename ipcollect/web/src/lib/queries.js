@@ -195,7 +195,7 @@ export async function runSearch(keepPage = false, { forceOpenAsn = false } = {})
       }
       return
     }
-    if (useBy && boxAsn != null) originFiles = psFiles
+    if (useBy) originFiles = psFiles
     fromExpr = rpList(psFiles)
     cols = `pid, prefix, cc, origin_asn,${statSel}${moasCol} n_paths, best_path`
     shardCount = psFiles.length
@@ -229,12 +229,16 @@ export async function runSearch(keepPage = false, { forceOpenAsn = false } = {})
   _tableQuery = { src: fromExpr, where, cols, order, cc: cc || '' }   // 供导出复用
 
   const slow = isGlobal && hasPath          // 全表 AS_PATH 扫描: 唯一需要顶部进度条的慢操作
+  // 首次 SQL 搜索先完成引擎初始化，避免下载进度覆盖 AS_PATH 扫描进度。
+  if (!originFiles && !S.ready) {
+    try { await ensureEngine() } catch { return }
+  }
   S.msg = slow ? `${t('searching_global')} · ~${Math.round(shardCount * SHARD_MB)} MB` : t('querying')
   if (slow) progressStart(shardCount); else S.busy = true   // 普通查询: 状态行只转圈, 不显示进度条
   let rows
   try {
     rows = originFiles ? await lookup(async () => {
-      const all = await originRows(originFiles, boxAsn)
+      const all = await originRows(originFiles, boxAsn ?? originAsns.map(Number))
       return all.filter(r => inclLow || r.n_paths >= Math.ceil(lowCutFor(r.prefix.includes(':'))))
         .slice(off, off + limit + 1)
     }, () => q(sql)) : await q(sql)
@@ -345,9 +349,11 @@ async function runSubnet(r, f) {
     const subWhere = w.join(' AND '), subOrder = 'plen DESC, ip_start'
     const off = (S.page || 0) * limit
     const sql = `SELECT ${subCols} FROM ${src} WHERE ${subWhere} ORDER BY ${subOrder} LIMIT ${limit + 1}${off ? ` OFFSET ${off}` : ''}`
-    rows = cc || city ? await q(sql) : await lookup(async () => {
+    const minPaths = f.incllow ? 0 : Math.ceil(lowCutFor(v6))
+    rows = await lookup(async () => {
       const matches = await prefixRows(start, end, v6)
-      return matches.filter(x => f.incllow || x.n_paths >= Math.ceil(lowCutFor(v6))).slice(off, off + limit + 1)
+      return matches.filter(x => (!cc || x.cc === cc) && (!city || x.city === city) && x.n_paths >= minPaths)
+        .slice(off, off + limit + 1)
     }, () => q(sql))
     _tableQuery = { src, where: subWhere, cols: subCols, order: subOrder, cc: cc || '' }   // 供导出复用
   } catch (e) { S.busy = false; S.rows = []; S.msg = `${t('query_failed')}: ${e.message}`; return }
@@ -534,13 +540,16 @@ export async function runAsSet(input) {
   }
   try {
     let row, candidates = null
-    if (key.includes('::')) {              // 显式来源键 SOURCE::NAME
-      const src = rpList(assetSetFilesForKey(key))
-      row = src ? (await q(`SELECT set_key,source,name,descr,n_members FROM ${src} WHERE set_key=${sqlStr(key)} LIMIT 1`))[0] : null
-    } else {                               // 按名查(可能多来源): 整扫 asset_set(小) 取候选, 按优先级择优
-      const cands = await q(`SELECT set_key,source,name,descr,n_members FROM ${rpList(assetSetFiles())} WHERE name=${sqlStr(key)} ORDER BY n_members DESC`)
-      if (cands.length) { row = pickBestAssetSource(cands); candidates = cands }
-    }
+    const qualified = key.includes('::')
+    const files = qualified ? assetSetFilesForKey(key) : assetSetFiles()
+    const field = qualified ? 'set_key' : 'name'
+    const columns = ['set_key', 'source', 'name', 'descr', 'n_members']
+    const cands = files.length ? await lookup(
+      async () => (await keyed(files, field, key, columns)).sort((a, b) => b.n_members - a.n_members),
+      () => q(`SELECT ${columns.join(',')} FROM ${rpList(files)} WHERE ${field}=${sqlStr(key)} ORDER BY n_members DESC`)
+    ) : []
+    if (qualified) row = cands[0]
+    else if (cands.length) { row = pickBestAssetSource(cands); candidates = cands }
     if (S.asset?.input !== key) return     // 用户已切走
     if (!row) {
       S.asset = { input: key, notfound: true }
@@ -558,7 +567,10 @@ export async function runAsSet(input) {
 export async function loadAsSetMembers(setKey) {
   const files = assetMemberFilesForKey(setKey)
   if (!files || !files.length) return []
-  const rows = await q(`SELECT ord,kind,val FROM ${rpList(files)} WHERE set_key=${sqlStr(setKey)} ORDER BY ord`)
+  const rows = await lookup(
+    async () => (await keyed(files, 'set_key', setKey, ['ord', 'kind', 'val'])).sort((a, b) => a.ord - b.ord),
+    () => q(`SELECT ord,kind,val FROM ${rpList(files)} WHERE set_key=${sqlStr(setKey)} ORDER BY ord`)
+  )
   return rows.map(r => ({ ord: Number(r.ord), kind: r.kind, val: r.val }))
 }
 
@@ -1104,7 +1116,7 @@ export function goHome() {
   Object.assign(S.filters, { cc: '', city: '', person: '', path: '', origin: '', ip: '', limit: 500, incllow: true, fam: 'all' })
   S.dns = null; S.asset = null; S.rows = []; S.msg = ''
   if (features.whoisView) { S.view = 'whois'; S.whois = { input: '', kind: null, key: null, err: '' }; go('/') }
-  else { S.view = 'routing'; go('/'); ensureEngine().then(() => runSearch()).catch(() => {}) }
+  else { S.view = 'routing'; go('/'); ensureBasic().then(() => S.view === 'routing' && runSearch()).catch(() => {}) }
 }
 
 // 「IP 探测」专用视图(= WHOIS 首页 + 卡片摊开网格, URL /probe)。侧栏/移动菜单入口指向它。
@@ -1141,7 +1153,7 @@ export async function openIxpBrowser(ixId = null, { keepDetail = false } = {}) {
   S.rows = []; S.dns = null; S.asset = null; S.msg = ''
   const id = ixId == null ? null : Number(ixId)
   if (!keep) go(id ? `/ixp/${id}` : '/ixp')
-  try { await ensureEngine() } catch { return }
+  try { await ensureMeta() } catch { return }
   await loadIxpList()   // 供空态「热门交换中心」快捷入口 + 顶栏搜索建议
   // 列表侧栏已删: 无 id 时不再自动选中首个 IX, 展示空态引导(搜索框 / IX 目录)。
   if (id) await selectIxp(id, { noUrl: keep })
@@ -1300,8 +1312,8 @@ export function setView(v) {
     S.view = 'routing'
     const box = (S.filters.ip || '').trim()
     go(box ? `/?q=${encodeURIComponent(box)}` : ROUTING_HOME)   // 路由分析落地页 = /advanced(peeras)
-    // 首次进路由分析才加载引擎(34MB), 就绪后渲染当前框。失败则 S.fatal 已置, 路由视图显示错误。
-    ensureEngine().then(() => runSearch()).catch(() => {})
+    // 切换视图只准备基础数据。真正执行 SQL 时再加载 DuckDB。
+    ensureBasic().then(() => S.view === 'routing' && runSearch()).catch(() => {})
   }
 }
 // 路由分析的「空落地页」URL: peeras 让出 / 给 WHOIS 首页, 故用 /advanced; dn42(无 whoisView)路由本就是 /。
@@ -1431,7 +1443,6 @@ export async function applyRoute({ initial = false } = {}) {
       await openIxpBrowser(id)
     } else if (path === 'advanced') {              // /advanced -> 路由分析空落地页(peeras 让出 / 给 WHOIS 首页后的去处)
       closeDetailState()
-      try { await ensureEngine() } catch { return }
       await runSearch()
     } else if (path.startsWith('asset/')) {        // /asset/<as-set 键> -> 左侧嵌套列表
       const key = decodeURIComponent(path.slice(6))

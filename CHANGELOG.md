@@ -8,6 +8,9 @@ Feature-level changelog for PEER.AS. Only **user-facing functional changes** are
 
 ## 2026-12-26
 
+- 打开 BGP 观测页、搜索网络名称、查看 AS-SET 和浏览 IXP 列表时，默认使用轻量查询，无需等待完整引擎启动。
+  BGP Insight, network name searches, AS-SET views and the IXP list now open without waiting for the full query engine.
+
 - **首页和普通查询按需加载数据。** 查看接入 IP、前缀、ASN 和路由跟踪中的 IP 信息时，浏览器可直接读取相关数据分片。高级分析和兼容性回退才加载完整查询引擎。
   **Faster startup for everyday lookups.** Your browser can read the relevant data files directly for your IP, prefixes, ASNs and trace hops. The full query engine loads on demand for advanced analysis or compatibility.
 

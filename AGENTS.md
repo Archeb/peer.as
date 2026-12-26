@@ -48,7 +48,7 @@
 - `serve.py` — 本地 debug 静态托管（支持 Range）。
 - **`web/`** — 前端 = **Vite + Svelte 5**。`src/App.svelte` + `src/components/*` + `src/lib/*`（`db.js` DuckDB-WASM 数据层、`queries.js` 搜索/视图、`rdap.js`/`dns.js` WHOIS/DNS、`geo.js`、`site.js` profile、`store.svelte.js` 全局状态）。**改完必须 `npm run build`**（产 `web/dist/`），`export-parquet`/`ipc build` 再拷进 `dist/`。组件级内部细节看源码，不在本文件复述。
 
-- **前端双引擎**：首页、IP/前缀、ASN 详情和跟踪 IP 查询走 `light.js` → `parquet.worker.js` / `parquet-reader.js`（hyparquet + fzstd）。先筛索引列，再解码命中行组，IPv6 用 CIDR 和 BigInt 复核。复用 `db.js` 的文件裁剪、版本、镜像回退与浏览器 HTTP 缓存。普通页不空闲预载 DuckDB。高级分析、批量导出、超大范围及轻量读取异常才加载 DuckDB 和 Parquet 扩展。共享元数据和 ASN 名称由 `ensureMeta/ensureBasic` 提供，`S.ready` 仅表示 DuckDB 就绪。
+- **前端双引擎**：首页、IP/前缀、ASN 详情和跟踪 IP 查询走 `light.js` → `parquet.worker.js` / `parquet-reader.js`（hyparquet + fzstd）。先筛索引列，再解码命中行组，IPv6 用 CIDR 和 BigInt 复核。复用 `db.js` 的文件裁剪、版本、镜像回退与浏览器 HTTP 缓存。打开 BGP 观测（/advanced、菜单）、IXP 列表和 AS-SET 不预载 DuckDB。执行 AS_PATH 搜索、国家/城市数据集扫描、IXP 详情联表、批量导出、超大范围及轻量读取异常才加载 DuckDB 和 Parquet 扩展。共享元数据和 ASN 名称由 `ensureMeta/ensureBasic` 提供，`S.ready` 仅表示 DuckDB 就绪。
 
 ### 数据表（工作库 `ipcollect.duckdb`）
 

@@ -42,7 +42,7 @@ class LightParquetTests(unittest.TestCase):
                 const find = async value => (await Promise.all([0,1].map(i => readRows(file(i),
                   { key: 'asn', value, columns: ['pid', 'path_arr_raw', 'origin_asns'] })))).flat()
                 const v6 = await readRows(file('v6'), { range: ip6Range('2001:db8::2'), columns: ['prefix'] })
-                console.log(JSON.stringify([await find(682), await find(1365), await find(9000),
+                console.log(JSON.stringify([await find(682), await find(1365), await find(9000), await find([682, 1365]),
                   v6.map(x => x.prefix)], (_, x) => typeof x === 'bigint' ? Number(x) : x))
             """
             actual = subprocess.check_output(["node", "--input-type=module", "-e", script, tmp],
@@ -54,4 +54,5 @@ class LightParquetTests(unittest.TestCase):
                     WHERE asn=? ORDER BY pid
                 """, [str(root / "[01].parquet"), asn]).fetchall()
                 expected.append([dict(zip(("pid", "path_arr_raw", "origin_asns"), row)) for row in rows])
+            expected.append(expected[0] + expected[1])
             self.assertEqual(json.loads(actual), expected + [["2001:db8::2/128"]])
