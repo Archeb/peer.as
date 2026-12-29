@@ -105,22 +105,33 @@
     if (S.meta || S.probeExpanded || fullProbed) enrichEntry(fams[fi].entries[ei])
   }
 
-  // 首页与展开态共用完整多出口发现: 自有端点(/cdn-cgi/trace + ipv4.peer.as) + 30+ 第三方边缘端点 + WebRTC/STUN。
-  // 仅在卡片实际可见(首页显示或展开探测)时启动，且整页只跑一次。
+  let homeProbed = false
   let fullProbed = false
+  async function runHomeProbe() {
+    if (homeProbed) return
+    homeProbed = true
+    probing = true
+    const h = await probeHomeIps(onSource)
+    if (h && h.defaultIp && !defaultIp) defaultIp = h.defaultIp
+    if (!fullProbed) { probing = false; maybeSettle() }
+  }
   async function runFullProbe() {
     enrichAllPending()
     if (fullProbed) return
     fullProbed = true
     probing = true
-    const [h, r] = await Promise.all([probeHomeIps(onSource), probeEgressIps(onSource), probeStun(onSource)])
-    probing = false                 // HTTP + STUN 全部结束
-    if (r && r.defaultIp) defaultIp = r.defaultIp   // 用 HTTP 票数确定活跃(浏览器主用)协议栈的高亮
-    else if (h && h.defaultIp) defaultIp = h.defaultIp
+    const homeP = homeProbed ? Promise.resolve(null) : (homeProbed = true, probeHomeIps(onSource))
+    const [h, r] = await Promise.all([homeP, probeEgressIps(onSource), probeStun(onSource)])
+    probing = false
+    if (r && r.defaultIp) defaultIp = r.defaultIp
+    else if (h && h.defaultIp && !defaultIp) defaultIp = h.defaultIp
     maybeSettle()
   }
 
-  $effect(() => { if (active || S.probeExpanded) untrack(() => runFullProbe()) })
+  $effect(() => {
+    if (S.probeExpanded || (active && S.lang === 'zh')) untrack(() => runFullProbe())
+    else if (active) untrack(() => runHomeProbe())
+  })
   $effect(() => {
     const ready = S.meta, visible = S.probePinned || S.probeExpanded
     const n = fams[0].entries.length + fams[1].entries.length
