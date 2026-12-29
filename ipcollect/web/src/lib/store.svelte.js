@@ -16,6 +16,7 @@ class Store {
   notFound = $state(null)              // { target } —— 路径无法解析为任何已知路由/对象时置(404); App 渲染 NotFound, applyRoute/goHome 清空
   msg = $state('')
   scanStatus = $state('')              // 独立于引擎初始化/详情消息，显示 AS_PATH 扫描进度
+  streaming = $state(false)            // 分片流式载入中: 结果表灰显且不可点击，扫完恢复可交互
   busy = $state(false)                 // 慢查询进行中(进度条可见)
   prog = $state(0)                     // 进度 0..1
   rows = $state.raw([])                // 当前结果行

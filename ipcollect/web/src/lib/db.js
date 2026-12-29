@@ -505,7 +505,7 @@ async function acquireBatch(urls) {
 // inside a batch. Only projected columns reach the temporary table, not blobs.
 let scanSeq = 0
 const SCAN_BATCH = 4
-export async function queryPage({ src, cols, where, order }, limit, offset = 0, stale, progress) {
+export async function queryPage({ src, cols, where, order }, limit, offset = 0, stale, progress, onPartial, previewLimit = limit) {
   if (stale?.()) return []
   const urls = extractParquetUrls(src)
   const select = from => `SELECT ${cols} FROM ${from} ${where ? 'WHERE ' + where : ''} ORDER BY ${order}`
@@ -519,8 +519,9 @@ export async function queryPage({ src, cols, where, order }, limit, offset = 0, 
   if (!S.ready) await ensureEngine()
   if (stale?.()) return []
   const table = `scan_hits_${++scanSeq}`
+  const batchTbl = `${table}_b`
   let pending = acquireBatch(urls.slice(0, SCAN_BATCH))
-  let created = false
+  let created = false, batchCreated = false
   try {
     for (let i = 0; i < urls.length; i += SCAN_BATCH) {
       const { entries, failed } = await pending
@@ -531,11 +532,24 @@ export async function queryPage({ src, cols, where, order }, limit, offset = 0, 
         const next = i + entries.length
         if (next < urls.length) pending = acquireBatch(urls.slice(next, next + SCAN_BATCH))
         const local = `read_parquet([${entries.map(e => "'" + e.vname + "'").join(',')}])`
-        const write = created ? `INSERT INTO ${table}` : `CREATE TEMP TABLE ${table} AS`
-        await conn.query(`${write} ${select(local)} LIMIT ${offset + limit}`)
-        created = true
-        if (stale?.()) return []
-        progress?.(next, urls.length)
+        if (onPartial && next < urls.length) {
+          await conn.query(`CREATE OR REPLACE TEMP TABLE ${batchTbl} AS ${select(local)} LIMIT ${offset + limit}`)
+          batchCreated = true
+          const write = created ? `INSERT INTO ${table} SELECT * FROM ${batchTbl}` : `CREATE TEMP TABLE ${table} AS SELECT * FROM ${batchTbl}`
+          await conn.query(write)
+          created = true
+          if (stale?.()) return []
+          progress?.(next, urls.length)
+          const part = rowsToObjects(await conn.query(`SELECT * FROM ${batchTbl} LIMIT ${previewLimit}`))
+          if (stale?.()) return []
+          if (part.length) onPartial(part, next, urls.length)
+        } else {
+          const write = created ? `INSERT INTO ${table}` : `CREATE TEMP TABLE ${table} AS`
+          await conn.query(`${write} ${select(local)} LIMIT ${offset + limit}`)
+          created = true
+          if (stale?.()) return []
+          progress?.(next, urls.length)
+        }
       } finally {
         releaseParquet(entries)
       }
@@ -543,6 +557,7 @@ export async function queryPage({ src, cols, where, order }, limit, offset = 0, 
     return rowsToObjects(await conn.query(`SELECT * FROM ${table} ORDER BY ${order} ${page}`))
   } finally {
     if (pending) pending.then(({ entries }) => releaseParquet(entries))
+    if (batchCreated) await conn.query(`DROP TABLE IF EXISTS ${batchTbl}`).catch(() => {})
     if (created) await conn.query(`DROP TABLE ${table}`)
   }
 }
@@ -551,8 +566,8 @@ export async function queryPage({ src, cols, where, order }, limit, offset = 0, 
 // 供 AS_PATH 框的 ix:/rs: 搜索及 IXP 详情页「RS 可见路由」共用。
 export async function rsQueryPage({
   rsFiles, prefixFiles, rsWhere = 'TRUE', cleanPathExpr, prefixWhere = '',
-  prefixCols, order = 'rs_ix_count DESC, n_paths DESC, pid', limit = 100, offset = 0, countTotal = false,
-}, stale, progress) {
+  prefixCols, order = 'rs_ix_count DESC, n_paths DESC, pid', limit = 100, offset = 0, countTotal = false, previewLimit = limit,
+}, stale, progress, onPartial) {
   if (stale?.() || !rsFiles?.length || !prefixFiles?.length) return { rows: [], total: 0 }
   if (!S.ready) await ensureEngine()
   if (stale?.()) return { rows: [], total: 0 }
@@ -566,7 +581,8 @@ export async function rsQueryPage({
   const rawTbl = `rs_raw_${id}`
   const aggTbl = `rs_agg_${id}`
   const outTbl = `rs_out_${id}`
-  let rawCreated = false, aggCreated = false, outCreated = false
+  const outBatchTbl = `${outTbl}_b`
+  let rawCreated = false, aggCreated = false, outCreated = false, outBatchCreated = false
   let pending = acquireBatch(rsUrls.slice(0, SCAN_BATCH))
   try {
     // 1) 分批读 rs_paths，过滤出命中的 (pid, clean_path, ix, rs_asn, observations)
@@ -629,16 +645,34 @@ export async function rsQueryPage({
           const c = rowsToObjects(await conn.query(`SELECT count(*) AS n ${joinSql}`))[0]?.n || 0
           totalMatched += Number(c)
         }
-        const write = outCreated ? `INSERT INTO ${outTbl}` : `CREATE TEMP TABLE ${outTbl} AS`
-        await conn.query(`${write}
-          SELECT ${prefixCols}, r.rs_path, r.rs_ix, r.rs_asn, r.rs_ix_count, r.rs_ixes, r.rs_obs
-          ${joinSql}
-          ORDER BY ${order}
-          LIMIT ${offset + limit}`)
-        outCreated = true
-        doneSteps = rsUrls.length + next
-        if (stale?.()) return { rows: [], total: 0 }
-        progress?.(doneSteps, totalSteps)
+        if (onPartial && next < pxUrls.length) {
+          await conn.query(`CREATE OR REPLACE TEMP TABLE ${outBatchTbl} AS
+            SELECT ${prefixCols}, r.rs_path, r.rs_ix, r.rs_asn, r.rs_ix_count, r.rs_ixes, r.rs_obs
+            ${joinSql}
+            ORDER BY ${order}
+            LIMIT ${offset + limit}`)
+          outBatchCreated = true
+          const write = outCreated ? `INSERT INTO ${outTbl} SELECT * FROM ${outBatchTbl}` : `CREATE TEMP TABLE ${outTbl} AS SELECT * FROM ${outBatchTbl}`
+          await conn.query(write)
+          outCreated = true
+          doneSteps = rsUrls.length + next
+          if (stale?.()) return { rows: [], total: 0 }
+          progress?.(doneSteps, totalSteps)
+          const part = rowsToObjects(await conn.query(`SELECT * FROM ${outBatchTbl} LIMIT ${previewLimit}`))
+          if (stale?.()) return { rows: [], total: 0 }
+          if (part.length) onPartial(part, doneSteps, totalSteps)
+        } else {
+          const write = outCreated ? `INSERT INTO ${outTbl}` : `CREATE TEMP TABLE ${outTbl} AS`
+          await conn.query(`${write}
+            SELECT ${prefixCols}, r.rs_path, r.rs_ix, r.rs_asn, r.rs_ix_count, r.rs_ixes, r.rs_obs
+            ${joinSql}
+            ORDER BY ${order}
+            LIMIT ${offset + limit}`)
+          outCreated = true
+          doneSteps = rsUrls.length + next
+          if (stale?.()) return { rows: [], total: 0 }
+          progress?.(doneSteps, totalSteps)
+        }
       } finally {
         releaseParquet(entries)
       }
@@ -650,6 +684,7 @@ export async function rsQueryPage({
     if (pending) pending.then(({ entries }) => releaseParquet(entries))
     if (rawCreated) await conn.query(`DROP TABLE IF EXISTS ${rawTbl}`).catch(() => {})
     if (aggCreated) await conn.query(`DROP TABLE IF EXISTS ${aggTbl}`).catch(() => {})
+    if (outBatchCreated) await conn.query(`DROP TABLE IF EXISTS ${outBatchTbl}`).catch(() => {})
     if (outCreated) await conn.query(`DROP TABLE IF EXISTS ${outTbl}`).catch(() => {})
   }
 }

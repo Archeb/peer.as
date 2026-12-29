@@ -30,7 +30,8 @@ try {
     const counts = document.querySelector('.statusline .msg')?.innerText.match(/(\d+)\/(\d+)/)
     return counts && Number(counts[1]) > 0 && Number(counts[1]) < Number(counts[2])
   }, { timeout: 120000 })
-  await page.waitForSelector('tr.prow', { timeout: 180000 })
+  await page.waitForSelector('.tablewrap.streaming tr.prow', { timeout: 120000 })
+  await page.waitForSelector('.tablewrap:not(.streaming) tr.prow', { timeout: 180000 })
   const n = requests.length
   assert(n > 12, 'Requires a full dataset with more than 12 pathsearch shards')
   assert(requests.every(r => r.method === 'GET' && !r.range), 'Expected only whole-file GETs')
@@ -40,7 +41,7 @@ try {
   await page.waitForFunction(prev => document.querySelector('tr.prow .pfx')?.innerText !== prev &&
     document.querySelector('.pgn')?.innerText.includes('2') && !document.querySelector('.statusline .spin'), {}, first)
   assert.equal(requests.length, n, 'Page 2 must reuse the ranked results')
-  console.log(`OK: visible scan progress, ${n} GETs, no HEAD or Range, cached page 2`)
+  console.log(`OK: visible scan progress + streaming preview, ${n} GETs, no HEAD or Range, cached page 2`)
 } finally {
   await browser.close()
 }

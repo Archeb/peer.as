@@ -90,7 +90,7 @@
   <div class="statusline">
     {#if S.scanStatus || S.busy}<span class="spin"><Fa icon={iSpinner} spin /></span>{/if}
     <span class="msg" role="status">{S.scanStatus || S.msg}</span>
-    {#if tableMode && !S.scanStatus}
+    {#if tableMode && !S.scanStatus && !S.streaming}
       <div class="resbar">
         <div class="pager">
           <button class="pgbtn" disabled={S.page === 0} onclick={() => gotoPage(-1)} title={t('page_prev')} aria-label={t('page_prev')}><Fa icon={iArrowL} /></button>

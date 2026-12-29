@@ -23,7 +23,7 @@ function getFile(url) {
 }
 
 self.onmessage = async ({ data }) => {
-  const { url, file, error, id, urls, spec } = data
+  const { url, file, error, id, urls, spec, stream } = data
   if (url) {
     const task = pending.get(url)
     pending.delete(url)
@@ -39,7 +39,17 @@ self.onmessage = async ({ data }) => {
     return
   }
   try {
-    const parts = await Promise.all(urls.map(async u => readRows(await getFile(u), spec)))
+    const parts = new Array(urls.length)
+    let done = 0
+    const emit = !!stream && urls.length > 1
+    await Promise.all(urls.map(async (u, i) => {
+      const rows = await readRows(await getFile(u), spec)
+      parts[i] = rows
+      done++
+      if (emit && rows.length && done < urls.length) {
+        postMessage({ id, partial: true, rows, done, total: urls.length })
+      }
+    }))
     postMessage({ id, rows: parts.flat() })
   } catch (e) {
     postMessage({ id, error: String(e) })

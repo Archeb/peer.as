@@ -45,16 +45,21 @@ export function resolveCC(v) {
 // filters. Keep the extra row used to decide whether another page exists.
 let lastPathPage
 const PATH_WINDOW = 5000
-async function pathPage(table, limit, off, stale, report) {
+function pathCacheHit(table, limit, off) {
   const key = JSON.stringify(table)
   const hit = lastPathPage
   if (hit?.key === key && off >= hit.off &&
       (hit.complete || off + limit <= hit.off + hit.rows.length)) {
     return hit.rows.slice(off - hit.off, off - hit.off + limit)
   }
-  if (limit > PATH_WINDOW + 1) return queryPage(table, limit, off, stale, report)
-  const rows = await queryPage(table, PATH_WINDOW + 1, off, stale, report)
-  if (!stale()) lastPathPage = { key, off, rows, complete: rows.length <= PATH_WINDOW }
+  return null
+}
+async function pathPage(table, limit, off, stale, report, onPartial, previewLimit = limit) {
+  const hit = pathCacheHit(table, limit, off)
+  if (hit) return hit
+  if (limit > PATH_WINDOW + 1) return queryPage(table, limit, off, stale, report, onPartial, previewLimit)
+  const rows = await queryPage(table, PATH_WINDOW + 1, off, stale, report, onPartial, previewLimit)
+  if (!stale()) lastPathPage = { key: JSON.stringify(table), off, rows, complete: rows.length <= PATH_WINDOW }
   return rows.slice(0, limit)
 }
 
@@ -63,7 +68,45 @@ let searchGen = 0
 function cancelSearch() {
   searchGen++
   S.scanStatus = ''
+  S.streaming = false
   if (S.ready && S.busy) progressAbort()
+}
+
+// 流式预览窗口：首批最多填满 60 行，后续每批把最新到达的最多 24 行插到列表最上方，形成可见的下推效果。
+const STREAM_MAX_ROWS = 60
+const STREAM_BATCH_ROWS = 24
+function prependStreamRows(fresh, limit) {
+  if (!fresh.length) return
+  const cap = Math.min(limit, STREAM_MAX_ROWS)
+  const take = S.rows.length ? Math.min(cap, STREAM_BATCH_ROWS) : cap
+  S.rows = [...fresh.slice(0, take), ...S.rows].slice(0, cap)
+}
+
+function formatRsRows(rows) {
+  rows.forEach(r => {
+    r.rs_asns = r.rs_path ? String(r.rs_path).split(' ').map(Number).filter(Boolean) : []
+    r.rs_ix_count = Number(r.rs_ix_count) || 1
+    r._best = false
+  })
+  return rows
+}
+
+function formatSearchRows(rows, pq, weightedPath) {
+  rows.forEach(r => {
+    if (weightedPath) {
+      r.matched_peers = Number(r.matched_peers) || 0
+      r.observed_peers = Number(r.observed_peers) || 0
+      r.match_ratio = r.observed_peers ? r.matched_peers / r.observed_peers : 0
+      r._dominant = r.matched_peers * 2 > r.observed_peers
+      r._best = r._dominant // 兼容行高亮 class；语义已改为「多数观测匹配」
+    } else {
+      r._best = !!(pq.hasInclude && pq.testStr(r.best_path))
+    }
+  })
+  rows.sort((a, b) => weightedPath
+    ? cmpBy('match_ratio', -1, a, b) || cmpBy('matched_peers', -1, a, b) || cmpBy('n_paths', -1, a, b)
+    : (pq.hasInclude ? (b._best ? 1 : 0) - (a._best ? 1 : 0) : 0) || cmpBy('n_paths', -1, a, b))
+  return rows
 }
 
 let _timer = null
@@ -96,7 +139,7 @@ export async function runSearch(keepPage = false, { forceOpenAsn = false } = {})
   S.dns = null; S.asset = null   // 离开 DNS / as-set 模式: 清空, 主内容区回到结果表
   if (probe.kind === 'ipv6' || probe.kind === 'ipv4') {
     S.subject = null
-    return runSubnet(probe, f)
+    return runSubnet(probe, f, stale)
   }
   const boxAsn = probe.kind === 'asn' ? probe.asn : null   // 纯数字 -> origin AS, 可与国家/城市/AS_PATH 叠加
 
@@ -193,8 +236,20 @@ export async function runSearch(keepPage = false, { forceOpenAsn = false } = {})
       S.scanStatus = `${t('scanning_path')} · ${done}/${total}`
       progressSet(done / total)
     }
+    const targetMode = cc ? 'country' : 'global'
+    const previewCap = Math.min(limit, STREAM_MAX_ROWS)
+    const onPartial = (part) => {
+      if (stale()) return
+      const fresh = formatRsRows(part.slice(0, previewCap))
+      if (!fresh.length) return
+      S.mode = targetMode
+      S.sortKey = 'n_paths'; S.sortDir = -1
+      prependStreamRows(fresh, limit)
+    }
     let res
     try {
+      S.streaming = true
+      if (rsFiles.length + prefixFiles.length > 1) { S.rows = []; S.more = false; S.selectedPid = null }
       S.scanStatus = S.ready ? t('scanning_path') : t('preparing_path')
       if (!S.ready) await ensureEngine()
       if (stale()) return
@@ -204,8 +259,8 @@ export async function runSearch(keepPage = false, { forceOpenAsn = false } = {})
         rsFiles, prefixFiles, rsWhere, cleanPathExpr: RS_CLEAN_PATH_SQL,
         prefixWhere: pw.join(' AND '), prefixCols,
         order: 'rs_ix_count DESC, n_paths DESC, pid',
-        limit: limit + 1, offset: off,
-      }, stale, report)
+        limit: limit + 1, offset: off, previewLimit: previewCap,
+      }, stale, report, onPartial)
       if (stale()) return
     } catch (e) {
       if (stale()) return
@@ -213,6 +268,7 @@ export async function runSearch(keepPage = false, { forceOpenAsn = false } = {})
       return
     } finally {
       if (!stale()) {
+        S.streaming = false
         S.scanStatus = ''
         if (res) progressFinish()
         else progressAbort()
@@ -221,13 +277,8 @@ export async function runSearch(keepPage = false, { forceOpenAsn = false } = {})
     let rows = res.rows || []
     const more = rows.length > limit; if (more) rows = rows.slice(0, limit)
     S.more = more
-    rows.forEach(r => {
-      r.rs_asns = r.rs_path ? String(r.rs_path).split(' ').map(Number).filter(Boolean) : []
-      r.rs_ix_count = Number(r.rs_ix_count) || 1
-      r._best = false
-    })
-    S.rows = rows
-    S.mode = cc ? 'country' : 'global'
+    S.rows = formatRsRows(rows)
+    S.mode = targetMode
     S.sortKey = 'n_paths'; S.sortDir = -1
     const N = `${rows.length}${more ? '+' : ''}`
     const scope = cc ? `${ccLabel(cc)}${city ? ' · ' + city : ''}` : t('global')
@@ -239,13 +290,14 @@ export async function runSearch(keepPage = false, { forceOpenAsn = false } = {})
   }
 
   const w = []
-  let originFiles
+  let originFiles, scanFileCount = 0
   let fromExpr, cols, isGlobal = false
   if (cc) {
     // 国家视图: v4 + v6 geo working-set 一起读(schema 一致, segs 均为 CIDR 串列表), 显示层合并。
     // 受 family 单选(f.fam: all/4/6)约束: byFam 只留对应 family 的分片。
     const geoFiles = byFam([...(S.meta?.files?.geo?.[cc] || []), ...(S.meta?.files?.geo_v6?.[cc] || [])])
     if (!geoFiles.length) { S.rows = []; S.mode = 'country'; S.msg = t('no_data_cc'); return }
+    scanFileCount = geoFiles.length
     fromExpr = rpList(geoFiles)
     cols = `pid, prefix, city, province, plen, origin_asn,${statSel}${moasCol} n_paths, segs, best_path`
     if (city) {
@@ -274,6 +326,7 @@ export async function runSearch(keepPage = false, { forceOpenAsn = false } = {})
       return
     }
     if (useBy) originFiles = psFiles
+    scanFileCount = psFiles.length
     fromExpr = rpList(psFiles)
     cols = `pid, prefix, cc, origin_asn,${statSel}${moasCol} n_paths, best_path`
   }
@@ -310,8 +363,23 @@ export async function runSearch(keepPage = false, { forceOpenAsn = false } = {})
     S.scanStatus = `${t('scanning_path')} · ${done}/${total}`
     progressSet(done / total)
   }
+  const targetMode = cc ? 'country' : 'global'
+  const cachedPath = hasPath && !!pathCacheHit(table, limit + 1, off)
+  const previewCap = Math.min(limit, STREAM_MAX_ROWS)
+  const onPartial = (part) => {
+    if (stale()) return
+    const fresh = formatSearchRows(part.slice(0, previewCap), pq, weightedPath)
+    if (!fresh.length) return
+    S.mode = targetMode
+    S.sortKey = weightedPath ? 'match_ratio' : 'n_paths'; S.sortDir = -1
+    prependStreamRows(fresh, limit)
+  }
   let rows
   try {
+    if (!cachedPath) {
+      S.streaming = true
+      if (scanFileCount > 1) { S.rows = []; S.more = false; S.selectedPid = null }
+    }
     if (hasPath) S.scanStatus = S.ready ? t('scanning_path') : t('preparing_path')
     // Finish the engine download before starting the scan's progress bar.
     if (!originFiles && !S.ready) await ensureEngine()
@@ -320,10 +388,16 @@ export async function runSearch(keepPage = false, { forceOpenAsn = false } = {})
     if (hasPath) progressBegin()
     else S.busy = true
     const sqlPage = () => hasPath
-      ? pathPage(table, limit + 1, off, stale, report)
-      : queryPage(table, limit + 1, off, stale)
+      ? pathPage(table, limit + 1, off, stale, report, onPartial, previewCap)
+      : queryPage(table, limit + 1, off, stale, null, onPartial, previewCap)
     rows = originFiles ? await lookup(async () => {
-      const all = await originRows(originFiles, boxAsn ?? originAsns.map(Number))
+      const all = await originRows(originFiles, boxAsn ?? originAsns.map(Number), (chunk) => {
+        if (stale()) return
+        const part = chunk
+          .filter(r => inclLow || r.n_paths >= Math.ceil(lowCutFor(r.prefix.includes(':'))))
+          .sort((a, b) => b.n_paths - a.n_paths)
+        if (part.length) onPartial(part)
+      })
       return all.filter(r => inclLow || r.n_paths >= Math.ceil(lowCutFor(r.prefix.includes(':'))))
         .slice(off, off + limit + 1)
     }, sqlPage, stale) : await sqlPage()
@@ -336,6 +410,7 @@ export async function runSearch(keepPage = false, { forceOpenAsn = false } = {})
     return
   } finally {
     if (!stale()) {
+      S.streaming = false
       S.scanStatus = ''
       if (hasPath && rows) progressFinish()
       else progressAbort()
@@ -343,22 +418,8 @@ export async function runSearch(keepPage = false, { forceOpenAsn = false } = {})
   }
   const more = rows.length > limit; if (more) rows = rows.slice(0, limit)
   S.more = more
-  rows.forEach(r => {
-    if (weightedPath) {
-      r.matched_peers = Number(r.matched_peers) || 0
-      r.observed_peers = Number(r.observed_peers) || 0
-      r.match_ratio = r.observed_peers ? r.matched_peers / r.observed_peers : 0
-      r._dominant = r.matched_peers * 2 > r.observed_peers
-      r._best = r._dominant // 兼容行高亮 class；语义已改为「多数观测匹配」
-    } else {
-      r._best = !!(pq.hasInclude && pq.testStr(r.best_path))
-    }
-  })
-  rows.sort((a, b) => weightedPath
-    ? cmpBy('match_ratio', -1, a, b) || cmpBy('matched_peers', -1, a, b) || cmpBy('n_paths', -1, a, b)
-    : (pq.hasInclude ? (b._best ? 1 : 0) - (a._best ? 1 : 0) : 0) || cmpBy('n_paths', -1, a, b))
-  S.rows = rows
-  S.mode = cc ? 'country' : 'global'
+  S.rows = formatSearchRows(rows, pq, weightedPath)
+  S.mode = targetMode
   S.sortKey = weightedPath ? 'match_ratio' : 'n_paths'; S.sortDir = -1
   if (canReuseOrigin) {
     const prefetched = (limit >= 400 || !more) ? rows.slice(0, 400) : null
@@ -393,16 +454,16 @@ function originLabel(asns, nameHit, nameQ, personName) {
   return `origin AS${asns[0]}`
 }
 
-async function originRows(files, asn) {
+async function originRows(files, asn, onPartial) {
   const columns = ['pid', 'prefix', 'cc', 'origin_asn', 'n_paths', 'best_path']
   if (S.meta.has_n_origins) columns.push('n_origins')
   if (S.meta.has_rpki) columns.push('rpki')
   if (S.meta.has_irr) columns.push('irr')
-  return (await keyed(files, 'origin_asn', asn, columns)).sort((a, b) => b.n_paths - a.n_paths)
+  return (await keyed(files, 'origin_asn', asn, columns, onPartial)).sort((a, b) => b.n_paths - a.n_paths)
 }
 
-function prefixRows(start, end, v6) {
-  return matchingPrefixes(prefixesFilesForRange(start, end, v6), start, end)
+function prefixRows(start, end, v6, onPartial) {
+  return matchingPrefixes(prefixesFilesForRange(start, end, v6), start, end, onPartial)
 }
 
 function pathRows(pid, bestFirst = false, stale) {
@@ -415,14 +476,15 @@ function pathRows(pid, bestFirst = false, stale) {
     WHERE pid=${pid} ORDER BY ${bestFirst ? 'is_best DESC, ' : ''}path_len ASC, n_peers DESC`, stale), stale)
 }
 
-async function runSubnet(r, f) {
+async function runSubnet(r, f, stale) {
   S.msg = t('querying')
   const v6 = r.kind === 'ipv6'
   const { start, end, isCidr, plen } = r
   const label = (f.ip || '').trim() || (isCidr ? `${start}/${plen}` : `${start}`)
   // v6: 比较在 SQL 里做(start/end 是 BigInt -> 十进制串 + ::UHUGEINT); 不取回原始 ip 整数(JS 会丢精度)。
   const lit = v6 ? (x => `'${x}'::UHUGEINT`) : (x => `${x}`)
-  const src = rpList(prefixesFilesForRange(start, end, v6))
+  const pxFiles = prefixesFilesForRange(start, end, v6)
+  const src = rpList(pxFiles)
   if (v6 && !(S.meta?.files?.prefixes_v6 || []).length) { S.rows = []; S.mode = 'subnet'; S.msg = `${label} · ${t('no_cover')}`; showBareIp((f.ip || '').trim() || label, v6); return }
   // 区间重叠: 命中覆盖该范围的母段, 以及落在该范围内的更具体段。
   const w = [`ip_start <= ${lit(end)}`, `ip_end >= ${lit(start)}`]
@@ -434,21 +496,40 @@ async function runSubnet(r, f) {
   const limit = Math.max(1, parseInt(f.limit || '500', 10))
   let rows
   S.busy = true   // 子网查询: 状态行转圈
+  S.streaming = true
+  if (pxFiles.length > 1) { S.rows = []; S.more = false; S.selectedPid = null }
+  const previewCap = Math.min(limit, STREAM_MAX_ROWS)
+  const onPartial = (part) => {
+    if (stale?.()) return
+    if (!part.length) return
+    S.mode = 'subnet'
+    prependStreamRows(part, limit)
+  }
   try {
     const statSel = (S.meta?.has_rpki ? 'rpki, ' : '') + (S.meta?.has_irr ? 'irr, ' : '')
-    const subCols = `pid, prefix, plen, cc, city, origin_asn, ${statSel}n_origins, n_paths`
+    const subCols = `pid, prefix, plen, ip_start, cc, city, origin_asn, ${statSel}n_origins, n_paths`
     const subWhere = w.join(' AND '), subOrder = 'plen DESC, ip_start'
     const off = (S.page || 0) * limit
-    const sql = `SELECT ${subCols} FROM ${src} WHERE ${subWhere} ORDER BY ${subOrder} LIMIT ${limit + 1}${off ? ` OFFSET ${off}` : ''}`
+    const subTable = { src, where: subWhere, cols: subCols, order: subOrder, cc: cc || '', ranked: true }
     const minPaths = f.incllow ? 0 : Math.ceil(lowCutFor(v6))
     rows = await lookup(async () => {
-      const matches = await prefixRows(start, end, v6)
+      const matches = await prefixRows(start, end, v6, (chunk) => {
+        if (stale?.()) return
+        const filtered = chunk.filter(x => (!cc || x.cc === cc) && (!city || x.city === city) && x.n_paths >= minPaths)
+        if (filtered.length) onPartial(filtered)
+      })
       return matches.filter(x => (!cc || x.cc === cc) && (!city || x.city === city) && x.n_paths >= minPaths)
         .slice(off, off + limit + 1)
-    }, () => q(sql))
-    _tableQuery = { src, where: subWhere, cols: subCols, order: subOrder, cc: cc || '' }   // 供导出复用
-  } catch (e) { S.busy = false; S.rows = []; S.msg = `${t('query_failed')}: ${e.message}`; return }
-  S.busy = false
+    }, () => queryPage(subTable, limit + 1, off, stale, null, onPartial, previewCap), stale)
+    if (stale?.()) return
+    _tableQuery = subTable   // 供导出复用
+  } catch (e) {
+    if (stale?.()) return
+    S.rows = []; S.msg = `${t('query_failed')}: ${e.message}`
+    return
+  } finally {
+    if (!stale?.()) { S.busy = false; S.streaming = false }
+  }
   const more = rows.length > limit; if (more) rows = rows.slice(0, limit)
   S.rows = rows; S.mode = 'subnet'; S.more = more
   const extra = [cc && ccLabel(cc), city, !f.incllow && (S.lang === 'zh' ? '隐藏低可见' : 'low-vis hidden')].filter(Boolean).join(' · ')
@@ -687,6 +768,7 @@ export function cmpBy(key, dir, a, b) {
   return x < y ? -dir : (x > y ? dir : 0)
 }
 export function sortRows(key) {
+  if (S.streaming) return
   if (S.sortKey === key) S.sortDir = -S.sortDir; else { S.sortKey = key; S.sortDir = -1 }
   S.rows = [...S.rows].sort((a, b) => cmpBy(S.sortKey, S.sortDir, a, b))
 }

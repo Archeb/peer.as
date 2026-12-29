@@ -7,7 +7,7 @@ const inflight = new Map()
 
 function startWorker() {
   const w = new Worker(new URL('./parquet.worker.js', import.meta.url), { type: 'module' })
-  w.onmessage = async ({ data: { id, url, rows, error } }) => {
+  w.onmessage = async ({ data: { id, url, rows, error, partial, done, total } }) => {
     if (url) {
       try {
         const file = await fetchParquetBuf(url)
@@ -16,6 +16,11 @@ function startWorker() {
       return
     }
     const task = pending.get(id)
+    if (!task) return
+    if (partial) {
+      for (const fn of task.partials) fn(rows, done, total)
+      return
+    }
     pending.delete(id)
     if (error) task.reject(Error(error))
     else task.resolve(rows)
@@ -29,21 +34,29 @@ function startWorker() {
   return w
 }
 
-export async function read(files, spec = {}) {
+export async function read(files, spec = {}, onPartial) {
   if (!files.length) return []
   if (files.length > 8) throw Error('Large multi-shard scan')
   const urls = files.map(f => DATA + '/parquet/' + f + dv())
   const key = JSON.stringify([urls, spec], (_, v) => typeof v === 'bigint' ? String(v) : v)
-  if (!inflight.has(key)) {
+  let entry = inflight.get(key)
+  if (!entry) {
     worker ??= startWorker()
     const id = ++seq
+    const partials = new Set()
     const job = new Promise((resolve, reject) => {
-      worker.postMessage({ id, urls, spec })
-      pending.set(id, { resolve, reject })
+      pending.set(id, { resolve, reject, partials })
+      worker.postMessage({ id, urls, spec, stream: !!onPartial && urls.length > 1 })
     }).finally(() => inflight.delete(key))
-    inflight.set(key, job)
+    entry = { job, partials }
+    inflight.set(key, entry)
   }
-  return (await inflight.get(key)).slice()
+  if (onPartial) entry.partials.add(onPartial)
+  try {
+    return (await entry.job).slice()
+  } finally {
+    if (onPartial) entry.partials.delete(onPartial)
+  }
 }
 
 // A format/worker failure retries the same operation through the existing SQL.
@@ -58,7 +71,7 @@ export async function lookup(light, sql, stale) {
 }
 
 // Single-column lookups use the same manifest-selected shards as SQL.
-export const keyed = (files, key, value, columns) => read(files, { key, value, columns })
+export const keyed = (files, key, value, columns, onPartial) => read(files, { key, value, columns }, onPartial)
 
 // Cache only small result sets, not whole decoded tables. Sharing the promise
 // also coalesces simultaneous globe and probe requests for the same prefix.
@@ -76,13 +89,15 @@ function remember(key, load) {
   return recent.get(key)
 }
 
-export function matchingPrefixes(files, start, end) {
+export function matchingPrefixes(files, start, end, onPartial) {
   const columns = ['pid', 'prefix', 'plen', 'ip_start', 'ip_end', 'cc', 'province', 'city', 'origin_asn', 'n_origins', 'n_paths']
   if (S.meta.has_moas) columns.push('origin_asns', 'origin_npaths')
   if (S.meta.has_rpki) columns.push('rpki', 'origin_rpki')
   if (S.meta.has_irr) columns.push('irr', 'origin_irr')
   return remember(`prefix:${typeof start}:${start}:${end}`, async () => {
-    const rows = await read(files, { range: { start, end }, columns })
+    const rows = await read(files, { range: { start, end }, columns }, onPartial && ((chunk, done, total) => {
+      onPartial(chunk.slice().sort((a, b) => b.plen - a.plen || Number(a.ip_start - b.ip_start)), done, total)
+    }))
     return rows.sort((a, b) => b.plen - a.plen || Number(a.ip_start - b.ip_start))
   })
 }

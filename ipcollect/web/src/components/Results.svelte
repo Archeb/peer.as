@@ -77,6 +77,7 @@
   })
 
   function rowClick(r) {
+    if (S.streaming) return
     if (S.selectedPid === r.pid) closeInsight()
     else showInsight(r.pid, r.prefix)
   }
@@ -89,8 +90,8 @@
 </script>
 
 {#if S.rows.length}
-  <div class="tablewrap">
-    <table>
+  <div class="tablewrap" class:streaming={S.streaming} aria-busy={S.streaming}>
+    <table inert={S.streaming || undefined}>
       <thead>
         <tr>
           <th onclick={() => sortRows('prefix')}>{t('col_prefix')} <span class="ar">{arrow('prefix')}</span></th>
@@ -144,16 +145,16 @@
       </tbody>
     </table>
   </div>
-  {#if hasMoreRows}
+  {#if hasMoreRows && !S.streaming}
     <div class="more-sentinel" bind:this={sentinelEl} aria-hidden="true"></div>
   {/if}
 {:else}
   {#if S.mode === 'prompt'}
     <OverviewStats prompt />
-  {:else}
+  {:else if !S.streaming}
     <div class="empty">{t('no_results')}</div>
   {/if}
-  {#if S.edge === 'cn'}
+  {#if S.edge === 'cn' && (S.mode === 'prompt' || !S.streaming)}
     <!-- 仅当正使用中国优化服务器时, 在空内容区显示浅色赞助提示 -->
     <div class="cn-accel">
       <span>{t('cn_accel_pre')}</span>
@@ -166,7 +167,9 @@
 {/if}
 
 <style>
-  .tablewrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .tablewrap { overflow-x: auto; -webkit-overflow-scrolling: touch; transition: opacity .16s ease, filter .16s ease; }
+  .tablewrap.streaming { opacity: .48; filter: grayscale(1); user-select: none; cursor: default; }
+  .tablewrap.streaming table { pointer-events: none; }
   table { border-collapse: collapse; width: 100%; font-size: 12px; font-variant-numeric: tabular-nums; }
   th, td { text-align: left; padding: 6px 11px; border-bottom: 1px solid var(--line2); white-space: nowrap; }
   thead th {
