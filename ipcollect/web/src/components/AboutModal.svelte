@@ -6,37 +6,49 @@
   const close = () => (S.about = false)
   const RIPE_LIGHT = new URL('./ripe-ncc-light.png', document.baseURI).href
   const RIPE_DARK = new URL('./ripe-ncc-dark.png', document.baseURI).href
+  let zh = $derived(S.lang === 'zh')
 </script>
 
 {#if S.about}
   <div class="modal" onclick={(e) => e.target === e.currentTarget && close()} role="presentation">
     <div class="modal-box">
       <button class="close" onclick={close} aria-label="close"><Fa icon={iClose} /></button>
-      <h2>PEER.AS · 关于 / About</h2>
-      <p><b>PEER.AS</b> — 全球 IPv4/IPv6 BGP 表的<b>静态、可复现</b>浏览器：每个前缀、它的 origin ASN，以及真正到达它的
-        <b>AS_PATH</b>。全程在浏览器内运行，<b>无后端 / API / 数据库</b>，纯静态文件可自托管或镜像。
-        <span class="en">A static, reproducible in-browser explorer of the global IPv4/IPv6 BGP table — every prefix, its
-        origin ASNs, and the real AS_PATHs reaching it. Runs fully client-side; no backend, API or database.</span></p>
+      {#if zh}
+        <h2>PEER.AS · 关于</h2>
+        <p><b>PEER.AS</b> — 全球 IPv4/IPv6 BGP 表的<b>静态、可复现</b>浏览器：每个前缀、它的 origin ASN，以及真正到达它的
+          <b>AS_PATH</b>。全程在浏览器内运行，<b>无后端 / API / 数据库</b>，纯静态文件可自托管或镜像。</p>
 
-      <h3>数据与架构 / Data &amp; stack</h3>
-      <ul>
-        <li><b>数据</b>：来自 <b>RouteViews</b> 与 <b>RIPE RIS</b> 的全表 MRT RIB Dump（IPv4/IPv6）。
-          <span class="en">Full-table MRT RIB dumps from RouteViews and RIPE RIS (IPv4/IPv6).</span></li>
-        <li><b>查询</b>：导出 <b>Parquet</b>，浏览器内 <b>DuckDB-WASM</b> 直查；靠 <code>meta.json</code> 区间索引只取查询所需的少数分片。
-          <span class="en">Parquet queried in-browser by DuckDB-WASM, fetching only the shards a query needs.</span></li>
-        <li><b>可复现</b>：数据源公开，任何人都能重跑流水线、重建同一份站点。
-          <span class="en">Reproducible & self-hostable from a fully public source.</span></li>
-      </ul>
+        <h3>数据与架构</h3>
+        <ul>
+          <li><b>数据</b>：来自 <b>RouteViews</b> 与 <b>RIPE RIS</b> 的全表 MRT RIB Dump（IPv4/IPv6）。</li>
+          <li><b>查询</b>：导出 <b>Parquet</b>，浏览器内轻量读取或 <b>DuckDB-WASM</b> 直查；靠 <code>meta.json</code> 区间索引只取查询所需的少数分片。</li>
+          <li><b>可复现</b>：数据源公开，任何人都能重跑流水线、重建同一份站点。</li>
+        </ul>
+      {:else}
+        <h2>PEER.AS · About</h2>
+        <p><b>PEER.AS</b> — a <b>static, reproducible</b> in-browser explorer of the global IPv4/IPv6 BGP table: every prefix, its
+          origin ASNs, and the real <b>AS_PATHs</b> reaching it. Runs fully client-side with <b>no backend, API, or database</b>, and can be self-hosted or mirrored as static files.</p>
+
+        <h3>Data &amp; stack</h3>
+        <ul>
+          <li><b>Data</b>: Full-table MRT RIB dumps from <b>RouteViews</b> and <b>RIPE RIS</b> (IPv4/IPv6).</li>
+          <li><b>Query</b>: Exported as <b>Parquet</b> and queried directly in-browser via lightweight readers or <b>DuckDB-WASM</b>, fetching only the shards a query needs using <code>meta.json</code> range indexes.</li>
+          <li><b>Reproducible</b>: Built from public data sources so anyone can rerun the pipeline and rebuild the same site.</li>
+        </ul>
+      {/if}
 
       {#if SITE !== 'dn42'}
-      <h3>数据源署名 / Data source attribution</h3>
+      <h3>{zh ? '数据源署名' : 'Data source attribution'}</h3>
       <div class="attr-card">
         <div class="attr-hd">
           <b>RouteViews</b>
           <span class="attr-meta">University of Oregon · <a href="https://www.routeviews.org" target="_blank" rel="noopener noreferrer">www.routeviews.org</a> · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a></span>
         </div>
-        <p>部分 BGP 路由数据来自俄勒冈大学 <a href="https://www.routeviews.org" target="_blank" rel="noopener noreferrer">RouteViews</a> 项目，遵循 <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a> 协议。本站为独立第三方站点，请勿就本站使用问题向 RouteViews 寻求技术支持。
-          <span class="en">Routing data from the University of Oregon <a href="https://www.routeviews.org" target="_blank" rel="noopener noreferrer">RouteViews</a> project, licensed under <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>. Please do not contact RouteViews for technical support regarding this site.</span></p>
+        {#if zh}
+          <p>部分 BGP 路由数据来自俄勒冈大学 <a href="https://www.routeviews.org" target="_blank" rel="noopener noreferrer">RouteViews</a> 项目，遵循 <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a> 协议。本站为独立第三方站点，请勿就本站使用问题向 RouteViews 寻求技术支持。</p>
+        {:else}
+          <p>Routing data from the University of Oregon <a href="https://www.routeviews.org" target="_blank" rel="noopener noreferrer">RouteViews</a> project, licensed under <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>. Please do not contact RouteViews for technical support regarding this site.</p>
+        {/if}
       </div>
 
       <div class="attr-card">
@@ -59,14 +71,19 @@
       </div>
       {/if}
 
-      <h3>中国优化 / China-optimized server</h3>
-      <p>中国大陆访问由 <a href="https://www.dmit.io" target="_blank" rel="noopener noreferrer"><b>DMIT</b></a> 赞助的<b>中国优化线路服务器</b>就近加速（数据与查询引擎自该节点分发），海外经 Cloudflare；特此鸣谢。
-        <span class="en">Mainland-China visitors are served from a China-optimized server kindly sponsored by
-        <a href="https://www.dmit.io" target="_blank" rel="noopener noreferrer">DMIT</a>; elsewhere via Cloudflare.</span></p>
+      {#if zh}
+        <h3>致谢</h3>
+        <p>感谢 <a href="https://www.dmit.io" target="_blank" rel="noopener noreferrer"><b>DMIT</b></a> 赞助的中国优化线路服务器（为中国大陆访问提供就近加速与数据分发），同时感谢 <a href="https://www.cloudflare.com" target="_blank" rel="noopener noreferrer"><b>Cloudflare</b></a> 提供的全球边缘网络与分发服务。</p>
 
-      <p class="disc"><b>免责声明 / Disclaimer</b>：本站按“现状”提供，仅供参考，不保证数据准确性与服务可用性。公共实例无 SLA，生产或商业用途请基于 AGPLv3 协议自行部署并配置数据源。
-        <span class="en">Provided "as-is" for informational purposes only, with no guarantee of accuracy or uptime. This public instance is best-effort with no SLA; for production or commercial use, please self-host the AGPLv3 code with your own data sources.</span></p>
-      <p class="egg">✨ 试试点击 10 次首页 logo。<span class="en">Try tapping the homepage logo 10 times.</span></p>
+        <p class="disc"><b>免责声明</b>：本站按“现状”提供，仅供参考，不保证数据准确性与服务可用性。公共实例无 SLA，生产或商业用途请基于 AGPLv3 协议自行部署并配置数据源。</p>
+        <p class="egg">✨ 试试点击 10 次首页 logo。</p>
+      {:else}
+        <h3>Acknowledgements</h3>
+        <p>Thanks to <a href="https://www.dmit.io" target="_blank" rel="noopener noreferrer"><b>DMIT</b></a> for sponsoring the China-optimized server serving Mainland China visitors, and to <a href="https://www.cloudflare.com" target="_blank" rel="noopener noreferrer"><b>Cloudflare</b></a> for global edge delivery and network acceleration.</p>
+
+        <p class="disc"><b>Disclaimer</b>: Provided "as-is" for informational purposes only, with no guarantee of accuracy or uptime. This public instance is best-effort with no SLA; for production or commercial use, please self-host the AGPLv3 code with your own data sources.</p>
+        <p class="egg">✨ Try tapping the homepage logo 10 times.</p>
+      {/if}
     </div>
   </div>
 {/if}
@@ -103,10 +120,6 @@
   .ris-desc p { font-size: 11.5px; line-height: 1.55; color: var(--muted); margin: 0 0 4px; }
   .ris-desc ul { margin: 0; padding-left: 16px; }
   .ris-desc li { font-size: 11.5px; line-height: 1.5; margin: 2px 0; color: var(--muted); }
-  /* 英文副行: muted, 与中文主行拉开层次 */
-  .en { display: block; color: var(--muted); margin-top: 2px; }
   .disc { color: var(--muted); font-size: 12px; line-height: 1.65; border-top: 1px solid var(--line2); margin-top: 16px; padding-top: 13px; }
-  .disc .en { display: block; margin-top: 4px; }
   .egg { color: var(--accent); font-size: 12px; margin-top: 8px; }
-  .egg .en { display: inline; color: var(--muted); margin-left: 4px; }
 </style>

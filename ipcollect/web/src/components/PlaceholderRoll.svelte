@@ -2,7 +2,7 @@
   // 上下滚动轮播的输入框示例占位符(SearchBox 与 WhoisView 共用)。
   // 直接写 inline transform(而非改未注册的 CSS 变量)，保证各浏览器稳定触发 transform 过渡；
   // 尾部追加第 0 项克隆实现无缝向上循环，遵守 prefers-reduced-motion。
-  let { items = [], show = true, interval = 3000 } = $props()
+  let { items = [], show = true, interval = 1500 } = $props()
 
   let step = $state(0)
   let anim = $state(true)
