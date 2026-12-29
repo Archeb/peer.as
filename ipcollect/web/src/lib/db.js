@@ -240,14 +240,46 @@ export async function initDuck() {
 // S.meta 仍为 null, enrichIp 读到的文件清单是空数组 -> read_parquet([]) 抛错 -> 误报「库内无前缀覆盖」。
 // 让 ensureEngine 也经此等到 meta 即可堵死该竞态。幂等; 失败不缓存(允许重试)。no-cache: 条件请求拿最新。
 let _metaPromise = null
+let _metaCheckedAt = 0
 export function ensureMeta() {
   if (S.meta) return Promise.resolve(S.meta)
   if (!_metaPromise) {
     _metaPromise = configure().then(() => getData('/meta.json', { cache: 'no-cache' }))
-      .then(m => { S.meta = m; return m })
+      .then(m => { S.meta = m; _metaCheckedAt = Date.now(); return m })
       .catch(e => { _metaPromise = null; throw e })
   }
   return _metaPromise
+}
+
+// 复查服务端 meta.json 是否已发布新数据版本(每 2h/8h 自动刷新后会原地覆盖同名 parquet 分片)。
+// 非强制调用自带 5 分钟节流，避免高频请求；命中新版本时原子更新 S.meta 并后台刷新字典，返回 true。
+const META_CHECK_MS = 5 * 60 * 1000
+let _refreshMetaP = null
+export function refreshMeta({ force = false } = {}) {
+  if (!S.meta) return ensureMeta().then(() => false)
+  if (!force && Date.now() - _metaCheckedAt < META_CHECK_MS) return Promise.resolve(false)
+  if (!_refreshMetaP) {
+    const prev = S.meta.version
+    _refreshMetaP = configure()
+      .then(() => getData('/meta.json', { cache: 'no-cache' }))
+      .then(fresh => {
+        _metaCheckedAt = Date.now()
+        if (!fresh?.version || fresh.version === prev) return false
+        S.meta = fresh
+        _citiesPromise = null
+        S.cities = null
+        getData(`/asnorg.json${dv()}`).then(o => { S.asnOrg = o }).catch(() => {})
+        getData(`/asnames.json${dv()}`).then(names => {
+          S.asnNames = names
+          setAsnNameData({ full: names, reg: fresh.asn_names, regEn: fresh.asn_names_en })
+          warmAsnNameIndex()
+        }).catch(() => {})
+        return true
+      })
+      .catch(() => false)
+      .finally(() => { _refreshMetaP = null })
+  }
+  return _refreshMetaP
 }
 
 // 城市字典惰性加载: 新数据从 meta.json 拆分到 /cities.json?v= (节省 ~770KB no-cache 首屏载荷),

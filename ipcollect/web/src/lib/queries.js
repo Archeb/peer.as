@@ -7,7 +7,7 @@ import { q, queryPage, rsQueryPage, rpList, pathsFileFor, pathsearchFilesForOrig
   assetSetFiles, assetSetFilesForKey, assetMemberFilesForKey, assetMemberOfFilesForKey, asnNeighFilesForAsn,
   peeringdbFiles, peeringdbNetFilesForAsn, peeringdbNetixlanFilesForAsn, peeringdbNetixlanFilesForIx,
   peeringdbNetfacFilesForAsn, peeringdbIxFilesForIx, peeringdbIxlanFilesForIx, peeringdbIxfacFilesForIx,
-  ensureEngine, ensureBasic, ensureMeta, ensureCities } from './db.js'
+  ensureEngine, ensureBasic, ensureMeta, ensureCities, refreshMeta } from './db.js'
 import { lookup, presence, keyed, read, matchingPrefixes, matchingPaths } from './light.js'
 import { resolveDns } from './dns.js'
 import { features } from './site.js'
@@ -119,15 +119,22 @@ let _detailGen = 0
 const nextDetailGen = () => ++_detailGen
 // 最近一次纯 origin ASN 搜索(无 cc/path/offset、含低可见)的 byorigin 结果缓存, 供 showAsn 复用免二次查表。
 let _lastOriginCache = null   // { asn, fam, ver, rows }
+// 当前 S.rows 生成时的 meta.version: 数据后台刷新后若左侧表未重搜, 点击行时据此直接按 prefix 定位新 pid。
+let _rowsVer = ''
 export function scheduleSearch(ms = 700) { clearTimeout(_timer); _timer = setTimeout(runSearch, ms) }
 export function searchNow() { clearTimeout(_timer); runSearch() }
 
-export async function runSearch(keepPage = false, { forceOpenAsn = false } = {}) {
+export async function runSearch(keepPage = false, { forceOpenAsn = false, _retried = false } = {}) {
   if (!S.meta) return
   cancelSearch()
   const gen = searchGen
   const stale = () => gen !== searchGen
   if (!keepPage) S.page = 0          // 新搜索归首页; 翻页(gotoPage)调 runSearch(true) 保留 S.page
+  S.dataStale = false
+  if (!keepPage && !_retried) {
+    await refreshMeta().catch(() => false)
+    if (stale()) return
+  }
   _tableQuery = null                 // 默认清空; 仅 global/country/subnet 分支重新缓存
   const f = S.filters
   // 精确框(子网/express)优先：非空即抢占，其余筛选忽略(并在 UI 禁用)。
@@ -264,6 +271,10 @@ export async function runSearch(keepPage = false, { forceOpenAsn = false } = {})
       if (stale()) return
     } catch (e) {
       if (stale()) return
+      if (!_retried && await refreshMeta({ force: true }).catch(() => false)) {
+        if (!stale()) return runSearch(keepPage, { forceOpenAsn, _retried: true })
+        return
+      }
       S.rows = []; S.more = false; S.msg = `${t('query_failed')}: ${e.message}`
       return
     } finally {
@@ -278,6 +289,7 @@ export async function runSearch(keepPage = false, { forceOpenAsn = false } = {})
     const more = rows.length > limit; if (more) rows = rows.slice(0, limit)
     S.more = more
     S.rows = formatRsRows(rows)
+    _rowsVer = S.meta?.version || ''
     S.mode = targetMode
     S.sortKey = 'n_paths'; S.sortDir = -1
     const N = `${rows.length}${more ? '+' : ''}`
@@ -405,6 +417,10 @@ export async function runSearch(keepPage = false, { forceOpenAsn = false } = {})
     _tableQuery = table
   } catch (e) {
     if (stale()) return
+    if (!_retried && await refreshMeta({ force: true }).catch(() => false)) {
+      if (!stale()) return runSearch(keepPage, { forceOpenAsn, _retried: true })
+      return
+    }
     S.rows = []; S.msg = `${t('query_failed')}: ${e.message}`
     if (deferredAsnGen != null && deferredAsnGen === _detailGen) showAsn(boxAsn, { gen: deferredAsnGen })
     return
@@ -419,6 +435,7 @@ export async function runSearch(keepPage = false, { forceOpenAsn = false } = {})
   const more = rows.length > limit; if (more) rows = rows.slice(0, limit)
   S.more = more
   S.rows = formatSearchRows(rows, pq, weightedPath)
+  _rowsVer = S.meta?.version || ''
   S.mode = targetMode
   S.sortKey = weightedPath ? 'match_ratio' : 'n_paths'; S.sortDir = -1
   if (canReuseOrigin) {
@@ -531,7 +548,7 @@ async function runSubnet(r, f, stale) {
     if (!stale?.()) { S.busy = false; S.streaming = false }
   }
   const more = rows.length > limit; if (more) rows = rows.slice(0, limit)
-  S.rows = rows; S.mode = 'subnet'; S.more = more
+  S.rows = rows; _rowsVer = S.meta?.version || ''; S.mode = 'subnet'; S.more = more
   const extra = [cc && ccLabel(cc), city, !f.incllow && (S.lang === 'zh' ? '隐藏低可见' : 'low-vis hidden')].filter(Boolean).join(' · ')
   const tail = extra ? ' · ' + extra : ''
   // 库内无任何覆盖行(含母段/更具体段)= 该 IP 不可见: 自动弹出「裸 IP」详情抽屉(WHOIS/RDAP/IRR, 无路径)。
@@ -774,6 +791,46 @@ export function sortRows(key) {
 }
 
 // ---- 详情面板: prefix / asn 视图 + 导航历史 ----
+async function loadPrefixDetail(curPid, prefix, prng, v6, isStale) {
+  const src = rpList(prefixesFilesForRange(prng?.start, prng?.end, v6))
+  // 不取 ip_start/ip_end(v6 取回 JS 会丢精度); 范围从 prefix 串算。
+  // MOAS: origin_asns/origin_npaths 是新数组列(仅 has_moas 数据有, 且仅多源前缀非空) -> 完整 origin 列表。
+  const moasCols = S.meta?.has_moas ? ', origin_asns, origin_npaths' : ''
+  // RPKI/IRR: 代表 origin 状态 + MOAS 每 origin 数组(与 origin_asns 对齐)。门控缺列不 SELECT。
+  const statCols = (S.meta?.has_rpki ? ', rpki, origin_rpki' : '') + (S.meta?.has_irr ? ', irr, origin_irr' : '')
+  if (curPid != null) {
+    // 常规快速路径: 并行拉取前缀详情、路径列表与父子段(已知 prng 时), 消除 4 次串行等待。
+    const [detRows, pathsRows, relRes] = await Promise.all([
+      lookup(async () => (await prefixRows(prng.start, prng.end, v6)).filter(r => r.pid === curPid),
+        () => q(`SELECT pid, prefix, plen, origin_asn, n_origins${moasCols}${statCols}, n_paths, cc, city, province FROM ${src} WHERE pid=${curPid} LIMIT 1`, isStale), isStale),
+      pathRows(curPid, false, isStale),
+      prng ? relData(curPid, prng.start, prng.end, v6, isStale) : Promise.resolve(null),
+    ])
+    const det = detRows[0]
+    return { activePid: det?.pid ?? curPid, det, paths: pathsRows, rel: relRes }
+  }
+  // 跨数据版本恢复路径: 旧表里的 pid 已随新导出漂移 -> 按前缀 CIDR 范围重新查出新版 pid, 再查路径与父子段。
+  if (!prng) return { activePid: null, det: null, paths: [], rel: null }
+  const lit = v6 ? (x => `'${x}'::UHUGEINT`) : (x => `${x}`)
+  const detRows = await lookup(
+    async () => (await prefixRows(prng.start, prng.end, v6))
+      .filter(r => r.prefix === prefix || (r.ip_start === prng.start && r.ip_end === prng.end)),
+    () => q(`SELECT pid, prefix, plen, origin_asn, n_origins${moasCols}${statCols}, n_paths, cc, city, province
+             FROM ${src} WHERE ip_start=${lit(prng.start)} AND ip_end=${lit(prng.end)}
+             ORDER BY n_paths DESC LIMIT 1`, isStale),
+    isStale
+  )
+  if (isStale()) return null
+  const det = detRows[0]
+  if (!det) return { activePid: null, det: null, paths: [], rel: null }
+  const activePid = det.pid
+  const [pathsRows, relRes] = await Promise.all([
+    pathRows(activePid, false, isStale),
+    relData(activePid, prng.start, prng.end, v6, isStale),
+  ])
+  return { activePid, det, paths: pathsRows, rel: relRes }
+}
+
 export async function showInsight(pid, prefix) {
   const gen = nextDetailGen()
   const isStale = () => gen !== _detailGen
@@ -785,29 +842,44 @@ export async function showInsight(pid, prefix) {
   const v6 = (prefix || '').includes(':')
   // 用 prefix 串的 [start,end] 裁剪 prefixes 文件(该 pid 的行 ip_start 落在此区间内, 只读相交文件)。
   const prng = v6 ? ip6Range(prefix) : ip2range(prefix)
-  const src = rpList(prefixesFilesForRange(prng?.start, prng?.end, v6))
-  let det, paths, rel
+  const staleRowsPid = !!(prefix && prng && _rowsVer && S.meta?.version && _rowsVer !== S.meta.version)
+  let activePid = pid, det, paths, rel
+  const retryFresh = async () => {
+    if (!prefix || !prng) return false
+    const updated = await refreshMeta({ force: true }).catch(() => false)
+    if (isStale() || !updated) return false
+    if (S.rows.length && ['global', 'country', 'subnet'].includes(S.mode)) S.dataStale = true
+    const fresh = await loadPrefixDetail(null, prefix, prng, v6, isStale)
+    if (isStale() || !fresh) return true
+    activePid = fresh.activePid; det = fresh.det; paths = fresh.paths; rel = fresh.rel
+    return true
+  }
   try {
-    // 不取 ip_start/ip_end(v6 取回 JS 会丢精度); 范围从 prefix 串算。
-    // MOAS: origin_asns/origin_npaths 是新数组列(仅 has_moas 数据有, 且仅多源前缀非空) -> 完整 origin 列表。
-    const moasCols = S.meta?.has_moas ? ', origin_asns, origin_npaths' : ''
-    // RPKI/IRR: 代表 origin 状态 + MOAS 每 origin 数组(与 origin_asns 对齐)。门控缺列不 SELECT。
-    const statCols = (S.meta?.has_rpki ? ', rpki, origin_rpki' : '') + (S.meta?.has_irr ? ', irr, origin_irr' : '')
-    // 并行拉取前缀详情、路径列表与父子段(已知 prng 时), 消除 4 次串行等待。
-    const [detRows, pathsRows, relRes] = await Promise.all([
-      lookup(async () => (await prefixRows(prng.start, prng.end, v6)).filter(r => r.pid === pid),
-        () => q(`SELECT prefix, plen, origin_asn, n_origins${moasCols}${statCols}, n_paths, cc, city, province FROM ${src} WHERE pid=${pid} LIMIT 1`, isStale), isStale),
-      pathRows(pid, false, isStale),
-      prng ? relData(pid, prng.start, prng.end, v6, isStale) : Promise.resolve(null),
-    ])
+    const res = await loadPrefixDetail(staleRowsPid ? null : pid, prefix, prng, v6, isStale)
+    if (isStale() || !res) return
+    activePid = res.activePid; det = res.det; paths = res.paths; rel = res.rel
+    // 跨数据刷新漂移检测: 同名 paths 分片被新版本覆盖后, 旧 pid 会静默命中 0 行或前缀错位。
+    const drifted = !det
+      || (prefix && det.prefix !== prefix)
+      || (Number(det.n_paths) > 0 && !paths.length)
+    if (drifted) {
+      await retryFresh()
+      if (isStale()) return
+    }
+  } catch (e) {
     if (isStale()) return
-    det = detRows[0]
-    paths = pathsRows
-    rel = relRes
-  } catch (e) { if (!isStale()) S.insight = { error: e.message }; return }
+    try {
+      const recovered = await retryFresh()
+      if (isStale()) return
+      if (!recovered) { S.insight = { error: e.message }; return }
+    } catch (e2) {
+      if (!isStale()) S.insight = { error: e2.message }
+      return
+    }
+  }
   if (!det) { S.insight = { error: 'not found' }; return }
   const rng = prng || (v6 ? ip6Range(det.prefix) : ip2range(det.prefix))
-  const [sup, sub] = rel ?? (rng ? await relData(pid, rng.start, rng.end, v6, isStale) : [[], []])
+  const [sup, sub] = rel ?? (rng ? await relData(activePid, rng.start, rng.end, v6, isStale) : [[], []])
   if (isStale()) return
   // asns = clean(供路由图拓扑/origin 聚合/路径搜索, 无连续自环); asnsRaw = 含 prepend 的原始数组, 仅展示用(AsPath 折叠成 ×N)。
   const pmap = paths.map(p => ({
@@ -838,7 +910,7 @@ export async function showInsight(pid, prefix) {
     for (const o of origins) if (o.asn === Number(det.origin_asn)) { o.rpki = Number(det.rpki) || 0; o.irr = Number(det.irr) || 0 }
   }
   S.insight = {
-    pid, prefix: det.prefix,
+    pid: activePid, prefix: det.prefix,
     loc: placeLabel(det.province, det.city, det.cc),
     origin_asn: det.origin_asn, origin_name: asnName(det.origin_asn), n_paths: det.n_paths,
     n_origins: Number(det.n_origins ?? origins.length), origins,
@@ -848,7 +920,7 @@ export async function showInsight(pid, prefix) {
     sup, sub,
   }
   // IRR route 对象明细(精确前缀): 异步加载, 不阻塞详情主体。
-  if (S.meta?.has_irr && rng) loadInsightIrr(pid, rng, v6, isStale)
+  if (S.meta?.has_irr && rng) loadInsightIrr(activePid, rng, v6, isStale)
 }
 
 // Called only when the global graph overlay is enabled.

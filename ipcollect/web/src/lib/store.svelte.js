@@ -17,6 +17,7 @@ class Store {
   msg = $state('')
   scanStatus = $state('')              // 独立于引擎初始化/详情消息，显示 AS_PATH 扫描进度
   streaming = $state(false)            // 分片流式载入中: 结果表灰显且不可点击，扫完恢复可交互
+  dataStale = $state(false)            // 服务端数据版本已更新但当前左侧结果表仍来自旧快照
   busy = $state(false)                 // 慢查询进行中(进度条可见)
   prog = $state(0)                     // 进度 0..1
   rows = $state.raw([])                // 当前结果行

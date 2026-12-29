@@ -2,10 +2,10 @@
   import { onMount } from 'svelte'
   import Fa from 'svelte-fa'
   import { S } from './lib/store.svelte.js'
-  import { configure, ensureBasic, ensureMeta } from './lib/db.js'
+  import { configure, ensureBasic, ensureMeta, refreshMeta } from './lib/db.js'
   import { applyTheme, setLang } from './lib/ui.js'
   import { ccLabel, classifyQuery } from './lib/bgp.js'
-  import { applyRoute, hardCloseDetail, clearDetail, isNotFoundPath } from './lib/queries.js'
+  import { applyRoute, hardCloseDetail, clearDetail, isNotFoundPath, searchNow } from './lib/queries.js'
   import { t } from './lib/i18n.js'
   import { brand, features } from './lib/site.js'
   import { iSpinner, iMenu, iClose } from './lib/icons.js'
@@ -234,6 +234,12 @@
     // 路由监听 + Esc 尽早注册(独立于数据/引擎): 直开 /whois 也要能 PJAX 前进后退、Esc。
     window.addEventListener('popstate', () => applyRoute())
     window.addEventListener('keydown', e => { if (e.key === 'Escape') { S.about = false; S.changelog = false; S.pathHelp = false; S.menu = false; S.side = false; S.exportOpen = false; if (S.detailKind) hardCloseDetail() } })
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden || !S.meta) return
+      refreshMeta().then(changed => {
+        if (changed && S.rows.length && ['global', 'country', 'subnet'].includes(S.mode)) S.dataStale = true
+      }).catch(() => {})
+    })
 
     // meta.json 必须拿最新的(它带 version, 决定其它文件的 ?v=); no-cache 强制条件请求(未变则 304, 变了取新)。
     // getData 带回退: 选定宿主(可能是 CN VPS)失败时整体回退 CF。失败置 fatal(路由视图显示), 但不 return ——
@@ -339,6 +345,12 @@
     {#if failedView !== neededView}
       <button onclick={() => { failedView = null; S.about = S.changelog = S.pathHelp = S.exportOpen = false }}>{t('detail_close')}</button>
     {/if}
+  </div>
+{:else if S.dataStale}
+  <div class="load-error" role="status">
+    <span>{S.lang === 'zh' ? '路由快照已更新，详情已自动加载最新数据。' : 'Routing snapshot updated; details now load the latest data.'}</span>
+    <button onclick={() => searchNow()}>{S.lang === 'zh' ? '刷新列表' : 'Refresh list'}</button>
+    <button onclick={() => { S.dataStale = false }}>{t('detail_close')}</button>
   </div>
 {/if}
 
