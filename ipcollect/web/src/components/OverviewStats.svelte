@@ -1,9 +1,13 @@
 <script>
   import Fa from 'svelte-fa'
   import { S } from '../lib/store.svelte.js'
+  import { SITE } from '../lib/site.js'
   import { t } from '../lib/i18n.js'
   import { genAgo, genUtc } from '../lib/clock.svelte.js'
   import { iPrefix, iPath, iGlobal, iClock, iSatellite, iDb, iGear } from '../lib/icons.js'
+
+  const RIPE_LIGHT = new URL('./ripe-ncc-light.png', document.baseURI).href
+  const RIPE_DARK = new URL('./ripe-ncc-dark.png', document.baseURI).href
 
   // 前端构建版本(vite define 编译期注入; 缺失时回退)。
   const BUILD_SHA = typeof __BUILD_SHA__ !== 'undefined' ? __BUILD_SHA__ : 'dev'
@@ -85,6 +89,18 @@
     <span class="sep">·</span>
     <span title={BUILD_TS ? genUtc(BUILD_TS) : ''}><Fa icon={iGear} /> {t('ov_build')} {BUILD_SHA}</span>
   </div>
+  {#if SITE !== 'dn42' && collectors.some(c => c.src === 'ris' || c.src === 'routeviews')}
+    <div class="attr">
+      <a class="ripe" href="https://www.ripe.net/ris" target="_blank" rel="noopener noreferrer" title="RIPE Routing Information Service (RIS)">
+        <img class="logo-l" src={RIPE_LIGHT} alt="RIPE NCC" loading="lazy" />
+        <img class="logo-d" src={RIPE_DARK} alt="RIPE NCC" loading="lazy" />
+      </a>
+      <span class="sep">·</span>
+      <a href="https://www.routeviews.org" target="_blank" rel="noopener noreferrer">RouteViews (CC BY 4.0)</a>
+      <span class="sep">·</span>
+      <button type="button" class="attr-more" onclick={() => (S.about = true)}>{S.lang === 'zh' ? '数据源说明与免责声明' : 'Attribution & Disclaimer'}</button>
+    </div>
+  {/if}
 </section>
 
 <style>
@@ -142,7 +158,24 @@
   }
   .foot span { display: inline-flex; align-items: center; gap: 5px; }
   .foot :global(svg) { width: 10px; opacity: .8; }
-  .foot .sep { opacity: .5; }
+  .foot .sep, .attr .sep { opacity: .5; }
+  .attr {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+    margin-top: 7px; font: 11px var(--sans); color: var(--muted);
+  }
+  .attr a { color: var(--muted); text-decoration: none; }
+  .attr a:hover { color: var(--link); text-decoration: underline; }
+  .attr .ripe { display: inline-flex; align-items: center; line-height: 0; }
+  .attr .ripe img { height: 19px; width: auto; display: block; }
+  .attr .ripe .logo-d { display: none; }
+  @media (prefers-color-scheme: dark) {
+    :global(:root:not([data-theme])) .attr .ripe .logo-l { display: none; }
+    :global(:root:not([data-theme])) .attr .ripe .logo-d { display: block; }
+  }
+  :global(:root[data-theme='dark']) .attr .ripe .logo-l { display: none; }
+  :global(:root[data-theme='dark']) .attr .ripe .logo-d { display: block; }
+  .attr-more { background: transparent; border: 0; padding: 0; cursor: pointer; font: inherit; color: var(--muted); }
+  .attr-more:hover { color: var(--link); text-decoration: underline; }
 
   /* idle hero 框定 */
   .ov.prompt { width: min(620px, 100%); margin: 40px auto 0; padding: 0 8px; }

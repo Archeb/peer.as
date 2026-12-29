@@ -418,7 +418,6 @@
     let maxD = 0; for (const s of cellD.values()) for (const d of s) if (d > maxD) maxD = d
     const rowP = NH + ROWG, colP = NW + COLG
     const pad = COLG
-    const cx = col => pad + col * colP + NW / 2
     // ── 布局(两步): ① 树序布局定每个 AS 的理想上下顺序; ② 量化到整行网格并居中。 ──
     // 这张图从 origin 向上游基本是一棵树(每个 AS 沿路径只有一个朝 origin 的下游, 可有多个上游)。
     // 按树做 DFS: 叶子顺次排号, 父节点取子节点序号均值 ⇒ 父子天然对齐、同父的子连续 ⇒ 跨列连线不交叉;
@@ -426,6 +425,32 @@
     // (旧重心法会被大量"只连同一个父"的叶子拽向中线, 反把分叉主干挤到上下端, 大量交叉。)
     const colMembers = {}
     for (const asn of asns) for (const d of cellD.get(asn)) (colMembers[d] = colMembers[d] || []).push(asn)
+    // 压缩连续空白跳列: 连续 ≥2 个无节点列(超长 prepend)折叠成 1 格占位, 保留真实跳数轴标与边上的 ×N。
+    const visCol = {}
+    const axis = []
+    let vc = 0
+    for (let d = 0; d <= maxD; ) {
+      if (colMembers[d]?.length) {
+        visCol[d] = vc
+        axis.push({ x: pad + vc * colP + NW / 2, label: distLabel(d), gap: false, tip: '' })
+        vc++; d++
+      } else {
+        const gStart = d
+        while (d <= maxD && !colMembers[d]?.length) d++
+        const gEnd = d - 1
+        for (let k = gStart; k <= gEnd; k++) visCol[k] = vc
+        const collapsed = gEnd > gStart
+        axis.push({
+          x: pad + vc * colP + NW / 2,
+          label: collapsed ? '…' : distLabel(gStart),
+          gap: collapsed,
+          tip: collapsed ? `${gStart}–${gEnd}` : '',
+        })
+        vc++
+      }
+    }
+    const maxVC = Math.max(0, vc - 1)
+    const cx = hop => pad + (visCol[hop] ?? (maxVC + (hop - maxD))) * colP + NW / 2
     let maxCount = 1; for (const d in colMembers) maxCount = Math.max(maxCount, colMembers[d].length)
     const childrenOf = {}     // 下游(小d) -> Set 上游(大d): 朝上游展开的树/DAG
     for (const m of edgeMeta.values()) (childrenOf[m.av] = childrenOf[m.av] || new Set()).add(m.au)
@@ -457,24 +482,34 @@
     }
     for (const r of roots) dfs(r)
     const Y = {}; for (const a of asns) Y[a] = ord[a] != null ? ord[a] : cnt++   // 兜底: 不连通残余 → 顺次排尾
-    // ② 量化到整行网格(R = 最密列节点数行)。每列成员按 y 放进各自"居中块";
-    //    跨距离 AS 先在它最稀疏(块最小、最居中)的列定行, 到更密的列沿用同一行 ⇒ 各列同一行、严格对齐。
-    const start = {}; for (const d in colMembers) start[d] = Math.round((maxCount - colMembers[d].length) / 2)
+    // ② 量化到整行网格。先排最密列(定下 0..maxCount-1 的主纵轴), 再排稀疏列并按当前实际跨度居中:
+    //    避免跨列 AS(如同时出现在第 1、2 跳的 Tier-1)先在稀疏列占了中间行后, 把最密列整体往下挤、
+    //    造成顶部大块空白和下方吊长。最后把 minRow 归零兜底, 保证顶部永无空行。
     const rowOf = {}
-    const colsByDensity = Object.keys(colMembers).map(Number).sort((a, b) => colMembers[a].length - colMembers[b].length)
+    let curMaxRow = maxCount - 1
+    const colsByDensity = Object.keys(colMembers).map(Number).sort((a, b) => (colMembers[b].length - colMembers[a].length) || (b - a))
     for (const d of colsByDensity) {
       const members = colMembers[d].slice().sort((a, b) => (Y[a] - Y[b]) || (a - b))
       const taken = new Set(); for (const a of members) if (rowOf[a] != null) taken.add(rowOf[a])
-      let ptr = start[d]
-      // 已定行的成员(来自更稀疏的列)保持原行, 但把 ptr 推到其后 ⇒ 后续(y 更大的)新成员落在它下方, 保持 y 单调、不互相穿插。
+      let ptr = Math.max(0, Math.round((curMaxRow + 1 - members.length) / 2))
+      // 已定行的跨列成员保持原行(同一 AS 跨列严格水平对齐), 并将 ptr 推到其后以保持 y 单调不交叉。
       for (const a of members) {
         if (rowOf[a] != null) { ptr = Math.max(ptr, rowOf[a] + 1); continue }
         while (taken.has(ptr)) ptr++; rowOf[a] = ptr; taken.add(ptr); ptr++
+        if (rowOf[a] > curMaxRow) curMaxRow = rowOf[a]
       }
     }
-    let maxRow = 0; for (const a of asns) maxRow = Math.max(maxRow, rowOf[a])
+    let minRow = Infinity, maxRow = 0
+    for (const a of asns) {
+      if (rowOf[a] < minRow) minRow = rowOf[a]
+      if (rowOf[a] > maxRow) maxRow = rowOf[a]
+    }
+    if (minRow > 0 && minRow < Infinity) {
+      for (const a of asns) rowOf[a] -= minRow
+      maxRow -= minRow
+    }
     for (const a of asns) Y[a] = HEAD + ROWG / 2 + rowOf[a] * rowP + NH / 2
-    let W = maxD * colP + NW + 2 * pad, H = HEAD + ROWG + (maxRow + 1) * rowP
+    let W = maxVC * colP + NW + 2 * pad, H = HEAD + ROWG + (maxRow + 1) * rowP
     // ── 框: 每个 (asn, 距离) 各画一个单列框。同一 AS 的各列因共享一行(Y[asn]) 而天然落在同一行。 ──
     const LOGO_W = 16, LOGO_GAP = 5, BOX_PAD = 8
     const MAX_LOGO_TEXT_W = NW - BOX_PAD * 2 - LOGO_W - LOGO_GAP
@@ -520,9 +555,6 @@
       edges.push(e)
     }
     edges.sort((p, q) => (p.cls === 'gmain' ? 1 : 0) - (q.cls === 'gmain' ? 1 : 0))   // 主路径后画 ⇒ 压在上层
-    // 顶部距离轴: 每列一条淡竖线 + 跳数标签
-    const axis = []
-    for (let d = 0; d <= maxD; d++) axis.push({ x: cx(d), label: distLabel(d) })
     // RS labels occupy free space beside their first AS, outside the hop model.
     const endpoints = []
     for (const start of starts.values()) {
@@ -640,8 +672,8 @@
       </defs>
       <!-- 距离轴: 每列一条淡竖线 + 到 origin 的跳数标签 -->
       {#each g.axis as ax}
-        <line class="gaxis" x1={ax.x} y1="18" x2={ax.x} y2={g.H} />
-        <text class="gaxlbl" x={ax.x} y="12">{ax.label}</text>
+        <line class="gaxis" class:ggap={ax.gap} x1={ax.x} y1="18" x2={ax.x} y2={g.H} />
+        <text class="gaxlbl" x={ax.x} y="12">{#if ax.tip}<title>{ax.tip}</title>{/if}{ax.label}</text>
       {/each}
       {#each g.endpoints as end}
         <g class:gdim={hoverSet && !hoverSet.has(end.key)}>
@@ -833,6 +865,7 @@
   .gnode.gdimnode { opacity: .12; }
   /* 距离轴 */
   .gaxis { stroke: var(--line); stroke-width: 1; opacity: .5; }
+  .gaxis.ggap { stroke-dasharray: 3 3; opacity: .4; }
   .gaxlbl { font: 10px var(--mono); fill: var(--muted); text-anchor: middle; }
   /* 统一着色: 非 Tier-1 一律中性色, 仅 Tier-1(下方覆盖)与 origin 上色 */
   .gnode rect.gbox { fill: var(--bg); stroke: var(--muted); stroke-width: 1.4; }
