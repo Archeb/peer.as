@@ -10,7 +10,7 @@
     "chinaunicom":  { "domain": "chinaunicom.com.cn",  "alt_domains": ["10010.com", "chinaunicomglobal.com"], "asns": [] },
     "chinamobile":  { "domain": "10086.cn",            "custom": true, "alt_domains": ["chinamobileltd.com"], "asns": [] },
     "cernet":       { "domain": "edu.cn",              "alt_domains": ["cernet.edu.cn"], "asns": [4538, 23910] },
-    "cstnet":       { "domain": "cnic.cn",             "alt_domains": ["cstnet.cn"], "asns": [7497] },
+    "cstnet":       { "domain": "cnic.cn",             "custom": true, "alt_domains": ["cstnet.cn"], "asns": [7497] },
     "chinabroadcast": { "domain": "10099.com.cn",      "alt_domains": ["cbn.cn"], "asns": [7641] },
     "cnnic":        { "domain": "cnnic.cn",            "alt_domains": ["cnnic.com.cn"], "asns": [24151] },
 
