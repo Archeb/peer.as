@@ -82,7 +82,6 @@
         <p>Thanks to <a href="https://www.dmit.io" target="_blank" rel="noopener noreferrer"><b>DMIT</b></a> for sponsoring the China-optimized server serving Mainland China visitors, and to <a href="https://www.cloudflare.com" target="_blank" rel="noopener noreferrer"><b>Cloudflare</b></a> for global edge delivery and network acceleration.</p>
 
         <p class="disc"><b>Disclaimer</b>: Provided "as-is" for informational purposes only, with no guarantee of accuracy or uptime. This public instance is best-effort with no SLA; for production or commercial use, please self-host the AGPLv3 code with your own data sources.</p>
-        <p class="egg">✨ Try tapping the homepage logo 10 times.</p>
       {/if}
     </div>
   </div>
