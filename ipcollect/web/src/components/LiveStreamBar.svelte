@@ -6,6 +6,9 @@
   import { iPlay, iPause, iChevD, iClear } from '../lib/icons.js'
   import AsPath from './AsPath.svelte'
 
+  const RIPE_LIGHT = new URL('./ripe-ncc-light.png', document.baseURI).href
+  const RIPE_DARK = new URL('./ripe-ncc-dark.png', document.baseURI).href
+
   let {
     prefix = '',
     rrcCount = 0,
@@ -52,6 +55,10 @@
 <div class="livebar" transition:slide={{ duration: 220 }}>
   <div class="livebar-top">
     <div class="livebar-left">
+      <a class="ripe" href="https://stat.ripe.net/" target="_blank" rel="noopener noreferrer" title="RIPE NCC · RIPEstat / RIS Live">
+        <img class="logo-l" src={RIPE_LIGHT} alt="RIPE NCC" loading="lazy" />
+        <img class="logo-d" src={RIPE_DARK} alt="RIPE NCC" loading="lazy" />
+      </a>
       <span class="ldot"
         class:ok={streamState === 'connected'}
         class:warn={streamState === 'connecting' || streamState === 'reconnecting' || streamState === 'paused'}
@@ -150,6 +157,17 @@
   }
   .livebar-left { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
   .livebar-right { display: flex; align-items: center; gap: 5px; margin-left: auto; flex: 0 0 auto; }
+
+  .ripe { display: inline-flex; align-items: center; line-height: 0; flex: 0 0 auto; opacity: .9; transition: opacity .14s; }
+  .ripe:hover { opacity: 1; }
+  .ripe img { height: 18px; width: auto; display: block; }
+  .ripe .logo-d { display: none; }
+  @media (prefers-color-scheme: dark) {
+    :global(:root:not([data-theme])) .ripe .logo-l { display: none; }
+    :global(:root:not([data-theme])) .ripe .logo-d { display: block; }
+  }
+  :global(:root[data-theme='dark']) .ripe .logo-l { display: none; }
+  :global(:root[data-theme='dark']) .ripe .logo-d { display: block; }
 
   .ldot {
     width: 7px; height: 7px; border-radius: 999px; flex: 0 0 auto;

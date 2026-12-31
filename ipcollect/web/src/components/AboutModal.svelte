@@ -20,7 +20,7 @@
 
         <h3>数据与架构</h3>
         <ul>
-          <li><b>数据</b>：来自 <b>RouteViews</b> 与 <b>RIPE RIS</b> 的全表 MRT RIB Dump（IPv4/IPv6）。</li>
+          <li><b>数据</b>：来自 <b>RouteViews</b> 与 <b>RIPE RIS</b> 的全表 MRT RIB Dump（IPv4/IPv6）；前缀详情的实时模式直连 <a href="https://stat.ripe.net/" target="_blank" rel="noopener noreferrer"><b>RIPEstat</b></a> Looking Glass Data API 与 <b>RIS Live</b> 实时流。</li>
           <li><b>查询</b>：导出 <b>Parquet</b>，浏览器内轻量读取或 <b>DuckDB-WASM</b> 直查；靠 <code>meta.json</code> 区间索引只取查询所需的少数分片。</li>
           <li><b>可复现</b>：数据源公开，任何人都能重跑流水线、重建同一份站点。</li>
         </ul>
@@ -31,7 +31,7 @@
 
         <h3>Data &amp; stack</h3>
         <ul>
-          <li><b>Data</b>: Full-table MRT RIB dumps from <b>RouteViews</b> and <b>RIPE RIS</b> (IPv4/IPv6).</li>
+          <li><b>Data</b>: Full-table MRT RIB dumps from <b>RouteViews</b> and <b>RIPE RIS</b> (IPv4/IPv6); the live route graph in prefix details queries the <a href="https://stat.ripe.net/" target="_blank" rel="noopener noreferrer"><b>RIPEstat</b></a> Looking Glass Data API and <b>RIS Live</b> stream directly.</li>
           <li><b>Query</b>: Exported as <b>Parquet</b> and queried directly in-browser via lightweight readers or <b>DuckDB-WASM</b>, fetching only the shards a query needs using <code>meta.json</code> range indexes.</li>
           <li><b>Reproducible</b>: Built from public data sources so anyone can rerun the pipeline and rebuild the same site.</li>
         </ul>
@@ -57,7 +57,7 @@
             <img class="logo-l" src={RIPE_LIGHT} alt="RIPE NCC" loading="lazy" />
             <img class="logo-d" src={RIPE_DARK} alt="RIPE NCC" loading="lazy" />
           </a>
-          <span class="attr-meta"><a href="https://www.ripe.net/ris" target="_blank" rel="noopener noreferrer">https://www.ripe.net/ris</a> · <a href="https://www.ripe.net/analyse/internet-measurements/routing-information-service-ris/commercial-use/" target="_blank" rel="noopener noreferrer">RIS Terms</a></span>
+          <span class="attr-meta"><a href="https://www.ripe.net/ris" target="_blank" rel="noopener noreferrer">https://www.ripe.net/ris</a> · <a href="https://stat.ripe.net/" target="_blank" rel="noopener noreferrer">RIPEstat</a> · <a href="https://www.ripe.net/analyse/internet-measurements/routing-information-service-ris/commercial-use/" target="_blank" rel="noopener noreferrer">RIS Terms</a></span>
         </div>
         <blockquote class="ris-desc">
           <p>The RIPE Routing Information Service (RIS) is a RIPE NCC service. With the help of network operators all over the world, RIS employs a globally distributed set of Remote Route Collectors (RRCs), typically located at Internet Exchange Points, to collect and store Internet routing data. Volunteers peer with the RRCs using the BGP protocol and RIS stores the update and withdraw messages. RIS data can be accessed via:</p>
