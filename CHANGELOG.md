@@ -6,6 +6,11 @@ PEER.AS 的功能更新记录。仅记录**面向用户的功能性变更**（�
 Feature-level changelog for PEER.AS. Only **user-facing functional changes** are listed
 (new features, visible behavior changes); pure maintenance/refactors/data refreshes are omitted. Newest first.
 
+## 2026-12-31
+
+- **前缀详情新增实时 BGP 路由图与 RIS Live 抖动流。** 在路由图标题栏可切换「快照 / 实时」（默认快照，浏览器记住偏好），实时模式直连 RIPEstat Looking Glass 与 RIPE RIS Live WebSocket，动态高亮刚发生的通告、路径变更与撤回并提供可展开实时事件流与实时去重路径表；本地快照未覆盖的 IP（裸 IP）默认自动发起实时查询。
+  **Added live BGP route graph and RIS Live update stream to prefix details.** Switch smoothly between Snapshot and Live (defaults to Snapshot, preference saved in browser) to view real-time RIPEstat Looking Glass topology with live RIS Live WebSocket updates, animated pulse highlights for announcements/changes/withdrawals, an expandable event feed, and live distinct paths; IPs not covered in the local snapshot automatically query live routes by default.
+
 ## 2026-12-27
 
 - **为常见运营商、云厂商及全球头部网络补充公司 logo。** 在列表页 `origin asn` 列开头、前缀详情标题地理位置后及路由图节点框左侧显示本地自托管的品牌图标（约 130+ 品牌、覆盖 340+ 常见 ASN，明暗主题自适应），并简化路由图节点框（移除 Tier-1 星标）。

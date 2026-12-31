@@ -19,6 +19,7 @@ const PROFILES = {
     routeTrace: true,  // 「全球路由跟踪」视图(globalping MTR + 自有 IP 库, 3D 地球可视化)
     peeringdb: true,   // PeeringDB/IXP 浏览器 + ASN peering 画像
     asnLogos: true,    // ASN 品牌 logo(本地静态 favicon, 仅公网 peeras)
+    liveBgp: true,     // 前缀实时 BGP 路由图 (RIPEstat Looking Glass + RIS Live 实时流)
   },
   dn42: {
     geo: false,
@@ -29,6 +30,7 @@ const PROFILES = {
     routeTrace: false, // dn42 无 globalping 监测点覆盖 -> 关掉全球路由跟踪视图
     peeringdb: false,
     asnLogos: false,
+    liveBgp: false,    // dn42 非公网, 无 RIPEstat / RIS Live
   },
 }
 

@@ -5,7 +5,7 @@
   import { iNet, iClose, iZoomIn, iZoomOut, iCopy, iDownload, iCheck } from '../lib/icons.js'
   import { truncToTier1, asnName, asnLogo, isTier1, flagSrc, stripRsAsn } from '../lib/bgp.js'
   import { loadRouteServers, loadIxpList, openIxpBrowser, showAsn } from '../lib/queries.js'
-  let { rec } = $props()
+  let { rec, liveFlash = null, liveMode = false } = $props()
   const goKey = (e, asn) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); showAsn(asn) } }
 
   // ── 全屏模态 ──
@@ -348,9 +348,13 @@
     if (enabled && S.meta?.has_peeringdb && !(S.ixp?.rows?.length) && !S.ixp?.loading) loadIxpList()
   })
 
-  function compute(rec, rsPaths, ixMap) {
+  function compute(rec, rsPaths, ixMap, isLive) {
     const v6 = rec.prefix?.includes(':')
-    const tierPaths = (rec.paths || []).filter(p => p.asns?.some(a => isTier1(a, v6)))
+    let tierPaths = (rec.paths || []).filter(p => p.asns?.some(a => isTier1(a, v6)))
+    if (!tierPaths.length && isLive && rec.paths?.length) {
+      // 实时视角若该前缀暂无 Tier-1 路径(如局部可见或刚撤回大半), 兜底展示全部实时观测路径
+      tierPaths = rec.paths
+    }
     const raw = [...tierPaths, ...rsPaths]
     const visiblePath = p => p.feed ? stripRsAsn(p.asns, p.feed.asn) : truncToTier1(rawOf(p), v6)
     // A matching raw path already includes the RS peer in its aggregate.
@@ -551,7 +555,7 @@
       const sw = Math.min(4.5, 1 + Math.log2(wt + 1) / 2)
       const x1 = cx(m.du) - NW / 2, x2 = cx(m.dv) + NW / 2
       const e = bezier(x1, yu, x2, yv, mainEdges.has(k) ? 'gmain' : 'gedge', sw)
-      e.key = k; e.w = wt; e.pre = m.span >= 2; e.rep = m.span; e.mx = (x1 + x2) / 2; e.my = (yu + yv) / 2
+      e.key = k; e.pair = `${m.au}>${m.av}`; e.w = wt; e.pre = m.span >= 2; e.rep = m.span; e.mx = (x1 + x2) / 2; e.my = (yu + yv) / 2
       edges.push(e)
     }
     edges.sort((p, q) => (p.cls === 'gmain' ? 1 : 0) - (q.cls === 'gmain' ? 1 : 0))   // 主路径后画 ⇒ 压在上层
@@ -618,7 +622,7 @@
     }
     return { W, H, edges, boxes, axis, nodeEdges, nodeCells, endpoints }
   }
-  let g = $derived(compute(rec, enabled && feeds ? feeds : [], ixMeta))
+  let g = $derived(compute(rec, enabled && feeds ? feeds : [], ixMeta, liveMode))
   // hover/focus 某节点 → 高亮"到这个 node 的所有可达线路", 并在每条边中点显示其 peer 权重。
   // 选中(点击)优先于 hover: 一旦选中, hover 不再改变高亮, 直到点空白处退出。
   let hovered = $state(null)
@@ -636,13 +640,29 @@
 
 {#if g}
   {#snippet edge(e, dim, hi)}
+    {@const fl = liveFlash?.edges?.get(e.pair)}
     <g class:gdim={dim}>
-      <path d={e.d} class={e.cls} class:gpre={e.pre} class:ghi={hi} stroke-width={e.sw} fill="none" />
+      <path d={e.d} class={e.cls} class:gpre={e.pre} class:ghi={hi} class:glive={!!fl}
+        class:glive-ann={fl === 'announce' || fl === 'refresh'}
+        class:glive-chg={fl === 'change'}
+        class:glive-wd={fl === 'withdraw'}
+        stroke-width={fl ? Math.max(e.sw, 2.8) : e.sw} fill="none" />
+      {#if fl}
+        <path d={e.d} class="glive-flow"
+          class:glive-ann={fl === 'announce' || fl === 'refresh'}
+          class:glive-chg={fl === 'change'}
+          class:glive-wd={fl === 'withdraw'}
+          stroke-width="2.2" fill="none" />
+      {/if}
       {#if e.pre}<text class="gprelbl" x={e.mx} y={e.my - 5}>×{e.rep}</text>{/if}
     </g>
   {/snippet}
   {#snippet node(b, dim, hot, clipId)}
+    {@const nfl = liveFlash?.nodes?.get(b.asn)}
     <g class="gnode nav" class:origin={b.origin} class:tier1={b.t1} class:hilite={hot} class:armed={selected === b.asn} class:gdimnode={dim}
+      class:live-ann={nfl === 'announce' || nfl === 'refresh'}
+      class:live-chg={nfl === 'change'}
+      class:live-wd={nfl === 'withdraw'}
       role="button" tabindex="0" aria-label="AS{b.asn}"
       onclick={(ev) => onNodeClick(ev, b.asn)} onkeydown={(ev) => goKey(ev, b.asn)}
       onmouseenter={() => hovered = b.asn} onmouseleave={() => { if (hovered === b.asn) hovered = null }}
@@ -886,4 +906,32 @@
   .gnode.hilite rect.gbox { stroke: var(--accent); stroke-width: 2.6; }
   /* armed = 已选中, 再点一次即跳转: 实心强调 + 虚线描边提示"待跳转" */
   .gnode.armed rect.gbox { fill: color-mix(in srgb, var(--accent) 22%, var(--bg)); stroke: var(--accent); stroke-width: 3; stroke-dasharray: 4 3; }
+  /* ── RIS Live 实时抖动脉冲高亮 ── */
+  :global(.glive) { opacity: .95; transition: stroke .25s ease, opacity .35s ease; }
+  :global(.glive.glive-ann) { stroke: #10b981; filter: drop-shadow(0 0 4px rgba(16, 185, 129, .5)); }
+  :global(.glive.glive-chg) { stroke: #f59e0b; filter: drop-shadow(0 0 4px rgba(245, 158, 11, .55)); }
+  :global(.glive.glive-wd) { stroke: #ef4444; filter: drop-shadow(0 0 4px rgba(239, 68, 68, .55)); }
+  :global(.glive-flow) {
+    stroke-dasharray: 6 10; stroke-linecap: round; opacity: .92; pointer-events: none;
+    animation: liveFlowDash 1.1s linear infinite;
+  }
+  :global(.glive-flow.glive-ann) { stroke: #6ee7b7; }
+  :global(.glive-flow.glive-chg) { stroke: #fde68a; }
+  :global(.glive-flow.glive-wd) { stroke: #fca5a5; }
+  @keyframes liveFlowDash {
+    from { stroke-dashoffset: 32; }
+    to { stroke-dashoffset: 0; }
+  }
+  .gnode.live-ann rect.gbox { stroke: #10b981; stroke-width: 2.5; animation: liveBoxPulse 1.4s ease-out; }
+  .gnode.live-chg rect.gbox { stroke: #f59e0b; stroke-width: 2.5; animation: liveBoxPulse 1.4s ease-out; }
+  .gnode.live-wd rect.gbox { stroke: #ef4444; stroke-width: 2.5; animation: liveBoxPulse 1.4s ease-out; }
+  @keyframes liveBoxPulse {
+    0% { filter: drop-shadow(0 0 0 rgba(45, 212, 191, 0)); }
+    25% { filter: drop-shadow(0 0 8px color-mix(in srgb, var(--accent) 65%, transparent)); }
+    100% { filter: drop-shadow(0 0 0 rgba(45, 212, 191, 0)); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    :global(.glive-flow) { animation: none; }
+    .gnode.live-ann rect.gbox, .gnode.live-chg rect.gbox, .gnode.live-wd rect.gbox { animation: none; }
+  }
 </style>

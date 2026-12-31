@@ -7,6 +7,7 @@ class Store {
   asnNames = $state.raw({})            // 全量 ASN -> 名(APNIC autnums + 注册表覆盖); 开机 fetch asnames.json
   asnOrg = $state.raw({})              // ASN -> organization(GeoLite2-ASN); 开机后台 fetch asnorg.json
   showIxRs = $state(false)             // 全局路由图开关，App.onMount 恢复浏览器偏好
+  graphMode = $state('snapshot')       // 前缀路由图模式: 'snapshot' | 'live' (localStorage 记忆, 默认 snapshot)
   ready = $state(false)                // DuckDB-WASM 就绪
   edge = $state('cf')                  // 'cf' | 'cn'：数据/wasm 宿主(configure 选定)；cn=正用中国优化 VPS
   lang = $state('zh')
