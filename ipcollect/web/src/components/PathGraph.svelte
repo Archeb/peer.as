@@ -269,13 +269,13 @@
     pan = null
   }
   // ── 点击选中模式 ──
-  // 第一次点击节点 → 进入选中(高亮像 hover 一样保持); 再点同一节点 → 跳转该 ASN;
+  // 第一次点击节点格子 → 进入选中(高亮像 hover 一样保持); 再点同一格子 → 跳转该 ASN;
   // 点击空白处 → 退出选中。选中态下仍可拖拽平移看长路由(justPanned 吞掉拖拽尾随的 click)。
-  function onNodeClick(ev, asn) {
+  function onNodeClick(ev, b) {
     ev.stopPropagation()                       // 阻止冒泡到背景, 否则会被 onBgClick 立刻清掉
     if (justPanned) return                      // 刚拖完: 不当作点击
-    if (selected === asn) { showAsn(asn); full = false; return }   // 跳转前先关全屏, 否则盖住新结果
-    selected = asn
+    if (selected === b.ck) { showAsn(b.asn); full = false; return }   // 跳转前先关全屏, 否则盖住新结果
+    selected = b.ck
   }
   // 点图内空白(非节点): 退出选中; stopPropagation 防止冒泡到全屏遮罩把模态也关掉。
   function onBgClick(ev) { ev?.stopPropagation?.(); if (justPanned) return; selected = null }
@@ -368,19 +368,25 @@
     const originSet = new Set((rec.origins && rec.origins.length) ? rec.origins
       : [rec.origin_asn || raw[0].asns[raw[0].asns.length - 1]])
     // ── 拆框模型: 节点 = (asn, 距离), 每个单列框。同一 AS 多个距离 → 多个框(同一行)。 ──
-    // prepend(同 AS 连续多份)**折叠成一个节点**(取最靠 origin 那份的距离), 被吃掉的列体现为那条上游边
-    // 横跨多列 + 虚线 ×N; 而不是冒出 N 个框。
+    // 横轴保留含 prepend 的真实跳数(与顶部距离轴一致); prepend(同 AS 连续多份)折叠成一个节点,
+    // 跨多列的上游边用虚线 + ×N 药丸, 若中间列有盒子遮挡则自动走「行间通道」绕行、绝不穿盒。
+    const collapsePath = a => {
+      const seq = []                                                 // origin → 上游: [{asn, d}]
+      for (let i = a.length - 1, d = 0; i >= 0; i--, d++) {
+        if (seq.length && seq[seq.length - 1].asn === a[i]) continue
+        seq.push({ asn: a[i], d })
+      }
+      return seq
+    }
     const cellD = new Map()          // asn -> Set(距离): 该 AS(折叠 prepend 后)出现过的列
     const edgeW = new Map()          // 边键 -> Σpeers
     const edgeMeta = new Map()       // 边键 -> {au,du,av,dv,span}
-    const nodeEdges = {}             // asn -> Set(边键): 经过该 AS 的所有路径的全部边(hover 用)
-    const nodeCells = {}             // asn -> Set("asn:距离"): 经过该 AS 的所有路径上的全部格子(hover 虚化, 按格子而非按 ASN)
+    const nodeEdges = {}             // 格子键("asn:距离" 或 rs key) -> Set(边键): 经过该格子的路径全部边(hover 用)
+    const nodeCells = {}             // 格子键 -> Set("asn:距离"): 经过该格子的路径上的全部格子(不串连同 AS 的其它列)
     const starts = new Map()
     for (const p of raw) {
       const a = visiblePath(p), n = a.length, w = p.peers || 1
-      // 折叠 prepend: 从 origin(末)往上游(头)走, 距离 d 照常计入被吃的列; 同 AS 连续只建一个节点(最小 d)。
-      const seq = []                                                 // origin → 上游: [{asn,d}]
-      for (let i = n - 1, d = 0; i >= 0; i--, d++) { if (seq.length && seq[seq.length - 1].asn === a[i]) continue; seq.push({ asn: a[i], d }) }
+      const seq = collapsePath(a)
       for (const s of seq) { if (!cellD.has(s.asn)) cellD.set(s.asn, new Set()); cellD.get(s.asn).add(s.d) }
       const ek = []
       const coveredLength = p.feed ? covered.get(a.join(' ')) || 0 : 0
@@ -398,9 +404,9 @@
         if (!edgeMeta.has(k)) edgeMeta.set(k, { au: hi.asn, du: hi.d, av: lo.asn, dv: lo.d, span: hi.d - lo.d })
         ek.push(k)
       }
-      const pas = new Set(seq.map(s => s.asn)), pcells = seq.map(s => s.asn + ':' + s.d)
-      if (p.feed) pas.add(ek[0])
-      for (const node of pas) {
+      const pcells = seq.map(s => s.asn + ':' + s.d)
+      const targets = p.feed ? [...pcells, ek[0]] : pcells
+      for (const node of targets) {
         (nodeEdges[node] = nodeEdges[node] || new Set()); for (const k of ek) nodeEdges[node].add(k);
         (nodeCells[node] = nodeCells[node] || new Set()); for (const c of pcells) nodeCells[node].add(c)
       }
@@ -413,8 +419,7 @@
     }
     const mainEdges = new Set()
     if (bp) {
-      const a = visiblePath(bp.p), n = a.length, seq = []
-      for (let i = n - 1, d = 0; i >= 0; i--, d++) { if (seq.length && seq[seq.length - 1].asn === a[i]) continue; seq.push({ asn: a[i], d }) }
+      const seq = collapsePath(visiblePath(bp.p))
       for (let j = 0; j < seq.length - 1; j++) mainEdges.add(ek2(seq[j + 1].asn, seq[j + 1].d, seq[j].asn, seq[j].d))
     }
 
@@ -455,65 +460,246 @@
     }
     const maxVC = Math.max(0, vc - 1)
     const cx = hop => pad + (visCol[hop] ?? (maxVC + (hop - maxD))) * colP + NW / 2
-    let maxCount = 1; for (const d in colMembers) maxCount = Math.max(maxCount, colMembers[d].length)
-    const childrenOf = {}     // 下游(小d) -> Set 上游(大d): 朝上游展开的树/DAG
-    for (const m of edgeMeta.values()) (childrenOf[m.av] = childrenOf[m.av] || new Set()).add(m.au)
-    // 子树叶子数(兄弟排序用): 越大越往中间放
-    const size = {}
-    const sz = a => {
-      if (size[a] != null) return size[a]
-      size[a] = 1                                   // 先占位防环
-      const ch = childrenOf[a]; if (!ch || !ch.size) return size[a] = 1
-      let s = 0; for (const k of ch) s += sz(k); return size[a] = s || 1
+    // ── 布局(按格子 ck = asn:d 的 Sugiyama 分层布局): ──
+    // ① 格子 DAG 树序 DFS 得初序; ② 多轮重心排序 + 精确相邻交换最小化交叉;
+    // ③ 保持列内顺序对齐邻列行号; ④ 跨视觉列受阻边走行间通道动态撑高绕行。
+    const colCells = {}, allCells = []
+    for (const asn of asns) {
+      for (const d of cellD.get(asn)) {
+        const ck = asn + ':' + d
+        allCells.push(ck)
+        ;(colCells[d] = colCells[d] || []).push(ck)
+      }
     }
-    for (const a of asns) sz(a)
-    let roots = asns.filter(a => originSet.has(a))
-    if (!roots.length) { let md = Infinity, r = asns[0]; for (const a of asns) { const dm = Math.min(...cellD.get(a)); if (dm < md) { md = dm; r = a } } roots = [r] }
+    const orderedCols = Object.keys(colCells).map(Number).sort((a, b) => a - b)
+    let maxCount = 1; for (const d of orderedCols) maxCount = Math.max(maxCount, colCells[d].length)
+    const cellParents = {}, cellChildren = {}
+    for (const m of edgeMeta.values()) {
+      const ckU = m.au + ':' + m.du, ckV = m.av + ':' + m.dv
+      const span = Math.max(1, visCol[m.du] - visCol[m.dv])
+      ;(cellParents[ckU] = cellParents[ckU] || []).push({ ck: ckV, span })
+      ;(cellChildren[ckV] = cellChildren[ckV] || []).push({ ck: ckU, span })
+    }
+    // ① 格子级 DFS 初序(子树大的居中)
+    const size = {}
+    const sz = ck => {
+      if (size[ck] != null) return size[ck]
+      size[ck] = 1
+      const ch = cellChildren[ck]; if (!ch || !ch.length) return size[ck] = 1
+      let s = 0; for (const nb of ch) s += sz(nb.ck); return size[ck] = s || 1
+    }
+    for (const ck of allCells) sz(ck)
+    let roots = allCells.filter(ck => !cellParents[ck]?.length)
+    if (!roots.length) roots = [allCells[0]]
     const ord = {}, seen = new Set(); let cnt = 0
-    const dfs = a => {
-      if (seen.has(a)) return ord[a]
-      seen.add(a)
-      const all = childrenOf[a] ? [...childrenOf[a]] : []
-      if (!all.length) return ord[a] = cnt++
-      // 兄弟按子树大小降序, 再"大的居中"交替展开 ⇒ 主干在中、碎叶在缘
-      const byBig = all.filter(k => !seen.has(k)).sort((x, y) => (size[y] - size[x]) || (x - y))
+    const dfs = ck => {
+      if (seen.has(ck)) return ord[ck]
+      seen.add(ck)
+      const all = cellChildren[ck] ? cellChildren[ck].map(nb => nb.ck) : []
+      if (!all.length) return ord[ck] = cnt++
+      const byBig = all.filter(k => !seen.has(k)).sort((x, y) => (size[y] - size[x]) || x.localeCompare(y))
       const centered = []
       byBig.forEach((k, i) => i % 2 ? centered.push(k) : centered.unshift(k))
       const vs = []
       for (const k of centered) vs.push(dfs(k))
-      for (const k of all) if (ord[k] != null && !centered.includes(k)) vs.push(ord[k])   // DAG 已访问子也计入对齐
-      return ord[a] = vs.length ? vs.reduce((s, v) => s + v, 0) / vs.length : cnt++
+      for (const k of all) if (ord[k] != null && !centered.includes(k)) vs.push(ord[k])
+      return ord[ck] = vs.length ? vs.reduce((s, v) => s + v, 0) / vs.length : cnt++
     }
     for (const r of roots) dfs(r)
-    const Y = {}; for (const a of asns) Y[a] = ord[a] != null ? ord[a] : cnt++   // 兜底: 不连通残余 → 顺次排尾
-    // ② 量化到整行网格。先排最密列(定下 0..maxCount-1 的主纵轴), 再排稀疏列并按当前实际跨度居中:
-    //    避免跨列 AS(如同时出现在第 1、2 跳的 Tier-1)先在稀疏列占了中间行后, 把最密列整体往下挤、
-    //    造成顶部大块空白和下方吊长。最后把 minRow 归零兜底, 保证顶部永无空行。
-    const rowOf = {}
-    let curMaxRow = maxCount - 1
-    const colsByDensity = Object.keys(colMembers).map(Number).sort((a, b) => (colMembers[b].length - colMembers[a].length) || (b - a))
-    for (const d of colsByDensity) {
-      const members = colMembers[d].slice().sort((a, b) => (Y[a] - Y[b]) || (a - b))
-      const taken = new Set(); for (const a of members) if (rowOf[a] != null) taken.add(rowOf[a])
-      let ptr = Math.max(0, Math.round((curMaxRow + 1 - members.length) / 2))
-      // 已定行的跨列成员保持原行(同一 AS 跨列严格水平对齐), 并将 ptr 推到其后以保持 y 单调不交叉。
-      for (const a of members) {
-        if (rowOf[a] != null) { ptr = Math.max(ptr, rowOf[a] + 1); continue }
-        while (taken.has(ptr)) ptr++; rowOf[a] = ptr; taken.add(ptr); ptr++
-        if (rowOf[a] > curMaxRow) curMaxRow = rowOf[a]
+    for (const ck of allCells) if (ord[ck] == null) ord[ck] = cnt++
+
+    // ② 按列重心排序 + 精确相邻交换减少交叉
+    const order = {}
+    const rank = {}
+    for (const d of orderedCols) order[d] = colCells[d].slice().sort((a, b) => (ord[a] - ord[b]) || a.localeCompare(b))
+    const syncColRank = d => {
+      const list = order[d], base = (maxCount - list.length) / 2
+      for (let i = 0; i < list.length; i++) rank[list[i]] = base + i
+    }
+    for (const d of orderedCols) syncColRank(d)
+    const pairCross = (topCk, botCk, map) => {
+      const a = map[topCk], b = map[botCk]
+      if (!a?.length || !b?.length) return 0
+      let c = 0
+      for (const u of a) {
+        const ru = rank[u.ck]
+        for (const v of b) if (ru > rank[v.ck]) c++
+      }
+      return c
+    }
+    const swapReduce = d => {
+      const list = order[d]
+      if (list.length <= 1) return
+      for (let iter = 0; iter < list.length; iter++) {
+        let changed = false
+        for (let i = 0; i < list.length - 1; i++) {
+          const a = list[i], b = list[i + 1]
+          const before = pairCross(a, b, cellParents) + pairCross(a, b, cellChildren)
+          const after = pairCross(b, a, cellParents) + pairCross(b, a, cellChildren)
+          if (after < before) {
+            list[i] = b; list[i + 1] = a
+            const tmp = rank[a]; rank[a] = rank[b]; rank[b] = tmp
+            changed = true
+          }
+        }
+        if (!changed) break
       }
     }
-    let minRow = Infinity, maxRow = 0
-    for (const a of asns) {
-      if (rowOf[a] < minRow) minRow = rowOf[a]
-      if (rowOf[a] > maxRow) maxRow = rowOf[a]
+    const barySort = (d, map) => {
+      const list = order[d]
+      if (list.length <= 1) return
+      const sc = {}
+      for (const ck of list) {
+        const nbs = map[ck]
+        if (!nbs?.length) { sc[ck] = rank[ck]; continue }
+        let sw = 0, s = 0
+        for (const nb of nbs) { const w = nb.span === 1 ? 2 : 1; s += rank[nb.ck] * w; sw += w }
+        sc[ck] = s / sw
+      }
+      list.sort((a, b) => (sc[a] - sc[b]) || (rank[a] - rank[b]))
+      syncColRank(d)
+      swapReduce(d)
     }
-    if (minRow > 0 && minRow < Infinity) {
-      for (const a of asns) rowOf[a] -= minRow
-      maxRow -= minRow
+    for (let pass = 0; pass < 4; pass++) {
+      for (let i = 1; i < orderedCols.length; i++) barySort(orderedCols[i], cellParents)
+      for (let i = orderedCols.length - 2; i >= 0; i--) barySort(orderedCols[i], cellChildren)
     }
-    for (const a of asns) Y[a] = HEAD + ROWG / 2 + rowOf[a] * rowP + NH / 2
-    let W = maxVC * colP + NW + 2 * pad, H = HEAD + ROWG + (maxRow + 1) * rowP
+    for (let i = 0; i < orderedCols.length; i++) swapReduce(orderedCols[i])
+    for (let i = orderedCols.length - 1; i >= 0; i--) swapReduce(orderedCols[i])
+
+    // ③ 按列内既定顺序分配整行网格, 并把稀疏列尽量向邻列父/子行对齐(保持单调不交叉)
+    const rowOf = {}
+    const maxRow = maxCount - 1
+    for (const d of orderedCols) {
+      const list = order[d], base = Math.round((maxCount - list.length) / 2)
+      for (let i = 0; i < list.length; i++) rowOf[list[i]] = base + i
+    }
+    const alignCol = (d, pWeight) => {
+      const list = order[d], n = list.length
+      if (n >= maxCount) return
+      const r = new Array(n)
+      for (let i = 0; i < n; i++) {
+        const ck = list[i], ps = cellParents[ck], cs = cellChildren[ck]
+        const avg = arr => {
+          if (!arr?.length) return null
+          let sw = 0, s = 0
+          for (const nb of arr) { const w = nb.span === 1 ? 2 : 1; s += rowOf[nb.ck] * w; sw += w }
+          return s / sw
+        }
+        const pa = avg(ps), ca = avg(cs)
+        let ideal = rowOf[ck]
+        if (pa != null && ca != null) ideal = pa * pWeight + ca * (1 - pWeight)
+        else if (pa != null) ideal = pa
+        else if (ca != null) ideal = ca
+        r[i] = Math.max(Math.round(ideal), i === 0 ? 0 : r[i - 1] + 1)
+      }
+      if (r[n - 1] > maxRow) {
+        r[n - 1] = maxRow
+        for (let i = n - 2; i >= 0; i--) r[i] = Math.min(r[i], r[i + 1] - 1)
+      }
+      if (r[0] < 0) {
+        const shift = -r[0]
+        for (let i = 0; i < n; i++) r[i] += shift
+      }
+      for (let i = 0; i < n; i++) rowOf[list[i]] = r[i]
+    }
+    for (let pass = 0; pass < 2; pass++) {
+      for (let i = 1; i < orderedCols.length; i++) alignCol(orderedCols[i], 0.7)
+      for (let i = orderedCols.length - 2; i >= 0; i--) alignCol(orderedCols[i], 0.3)
+    }
+
+    // ④ 跨视觉列边避障路由: 若跨列边在中间视觉列存在落于起止行包络内的盒子, 为其分配无遮挡的行间通道(gap),
+    //    并按该通道内同时重叠的轨道数动态撑开行距(无遮挡的普通图行距保持不变)。
+    const vcRows = {}
+    for (const d of orderedCols) {
+      const v = visCol[d]
+      if (!vcRows[v]) vcRows[v] = new Set()
+      for (const ck of colCells[d]) vcRows[v].add(rowOf[ck])
+    }
+    const shortEdges = []
+    const longEdgeItems = []
+    for (const [k, wt] of edgeW) {
+      const m = edgeMeta.get(k)
+      const ru = rowOf[m.au + ':' + m.du], rv = rowOf[m.av + ':' + m.dv]
+      if (ru == null || rv == null) continue
+      const vcU = visCol[m.du], vcV = visCol[m.dv]
+      if (vcU - vcV <= 1) {
+        shortEdges.push({ vcV, ru, rv })
+      } else {
+        const loR = Math.min(ru, rv), hiR = Math.max(ru, rv)
+        let obstructed = false
+        for (let v = vcV + 1; v < vcU; v++) {
+          const rs = vcRows[v]
+          if (!rs) continue
+          for (const r of rs) { if (r >= loR && r <= hiR) { obstructed = true; break } }
+          if (obstructed) break
+        }
+        if (obstructed) longEdgeItems.push({ k, m, ru, rv, vcU, vcV })
+      }
+    }
+    const gapLanes = Array.from({ length: maxRow + 2 }, () => [])
+    const edgeLane = new Map()
+    // 短跨度优先选槽, 减少长边挤占近邻通道
+    longEdgeItems.sort((a, b) => ((a.vcU - a.vcV) - (b.vcU - b.vcV)) || (a.vcV - b.vcV) || ((a.ru + a.rv) - (b.ru + b.rv)))
+    for (const it of longEdgeItems) {
+      const midRow = (it.ru + it.rv) / 2
+      let bestG = 0, bestScore = Infinity
+      for (let gIdx = 0; gIdx <= maxRow + 1; gIdx++) {
+        const dist = Math.abs((gIdx - 0.5) - midRow)
+        let cross = 0
+        for (const se of shortEdges) {
+          if (se.vcV >= it.vcV && se.vcV < it.vcU) {
+            const sLo = Math.min(se.ru, se.rv), sHi = Math.max(se.ru, se.rv)
+            if (sLo < gIdx && gIdx <= sHi) cross++
+          }
+        }
+        let overlap = 0
+        for (const other of gapLanes[gIdx]) {
+          if (other.vcV < it.vcU && it.vcV < other.vcU) overlap++
+        }
+        // 优先距离起止行最近, 其次少与 1 跳边交叉, 再次少与同通道其它跨列边重叠
+        const score = dist * 10 + cross * 3 + overlap * 1.5
+        if (score < bestScore) { bestScore = score; bestG = gIdx }
+      }
+      gapLanes[bestG].push(it)
+      edgeLane.set(it.k, { g: bestG, track: 0, total: 1 })
+    }
+    // 通道内轨道分配(区间着色): 按起止平均行升序排列, 偏上的边走上轨、偏下的走下轨, 避免通道内互交
+    const gapTracks = new Array(maxRow + 2).fill(0)
+    for (let gIdx = 0; gIdx <= maxRow + 1; gIdx++) {
+      const list = gapLanes[gIdx]
+      if (!list.length) continue
+      list.sort((a, b) => ((a.ru + a.rv) - (b.ru + b.rv)) || (a.vcV - b.vcV) || (a.vcU - b.vcU))
+      const trackEnds = []
+      for (const it of list) {
+        let t = trackEnds.findIndex(endVc => endVc <= it.vcV)
+        if (t === -1) { t = trackEnds.length; trackEnds.push(it.vcU) }
+        else trackEnds[t] = it.vcU
+        edgeLane.get(it.k).track = t
+      }
+      gapTracks[gIdx] = trackEnds.length
+      for (const it of list) edgeLane.get(it.k).total = trackEnds.length
+    }
+    // 按通道轨道数动态计算每行顶部坐标与各通道纵坐标
+    const LANE_STEP = 19, LANE_PAD = 26
+    const gapH = gapTracks.map((n, gIdx) => {
+      if (n === 0) return (gIdx === 0 || gIdx === maxRow + 1) ? ROWG / 2 : ROWG
+      return Math.max(ROWG, LANE_PAD + (n - 1) * LANE_STEP)
+    })
+    const gapTop = new Array(maxRow + 2)
+    const rowTop = new Array(maxRow + 1)
+    let curY = HEAD
+    for (let r = 0; r <= maxRow; r++) {
+      gapTop[r] = curY
+      curY += gapH[r]
+      rowTop[r] = curY
+      curY += NH
+    }
+    gapTop[maxRow + 1] = curY
+    curY += gapH[maxRow + 1]
+    const cellY = {}
+    for (const ck of allCells) cellY[ck] = rowTop[rowOf[ck]] + NH / 2
+    let W = maxVC * colP + NW + 2 * pad, H = curY + ROWG / 2
     // ── 框: 每个 (asn, 距离) 各画一个单列框。同一 AS 的各列因共享一行(Y[asn]) 而天然落在同一行。 ──
     const LOGO_W = 16, LOGO_GAP = 5, BOX_PAD = 8
     const MAX_LOGO_TEXT_W = NW - BOX_PAD * 2 - LOGO_W - LOGO_GAP
@@ -533,10 +719,11 @@
       }
       asnInfo.set(asn, { origin, t1, name, label, logo, tw })
     }
-    const boxes = [], cellY = Y
+    const boxes = []
     for (const asn of asns) {
-      const y = Y[asn], info = asnInfo.get(asn)
+      const info = asnInfo.get(asn)
       for (const d of cellD.get(asn)) {
+        const ck = asn + ':' + d, y = cellY[ck]
         let lx = 0, tx = 0
         if (info.logo) {
           // 同一列共享最大内容宽并整体居中: logo 齐左纵线, 两行文字紧贴 logo 右侧左对齐
@@ -544,19 +731,74 @@
           lx = -groupW / 2
           tx = lx + LOGO_W + LOGO_GAP
         }
-        boxes.push({ asn, ck: asn + ':' + d, x: cx(d), y, ...info, lx, tx })
+        boxes.push({ asn, ck, x: cx(d), y, ...info, lx, tx })
       }
     }
-    // ── 边: 接在格子两侧(上游出左侧、下游进右侧)。一般跨 1 列; prepend 折叠后那条上游边跨多列 ⇒ 虚线 ×span。 ──
-    const edges = []
+    // ── 边: 接在格子两侧(上游出左侧、下游进右侧)。多边同侧出口按走向分散端口; 跨列受阻边走行间水平通道绕行。 ──
+    const edgeItems = []
+    const outPorts = new Map(), inPorts = new Map()
     for (const [k, wt] of edgeW) {
-      const m = edgeMeta.get(k), yu = cellY[m.au], yv = cellY[m.av]
+      const m = edgeMeta.get(k), yu = cellY[m.au + ':' + m.du], yv = cellY[m.av + ':' + m.dv]
       if (yu == null || yv == null) continue
+      const lane = edgeLane.get(k)
+      const yLane = lane ? gapTop[lane.g] + (gapH[lane.g] - (lane.total - 1) * LANE_STEP) / 2 + lane.track * LANE_STEP : null
+      const item = { k, wt, m, yu, yv, yLane, inOff: 0, outOff: 0 }
+      edgeItems.push(item)
+      const vk = m.av + ':' + m.dv, uk = m.au + ':' + m.du
+      if (!outPorts.has(vk)) outPorts.set(vk, [])
+      outPorts.get(vk).push(item)
+      if (!inPorts.has(uk)) inPorts.set(uk, [])
+      inPorts.get(uk).push(item)
+    }
+    const spreadPorts = (map, sortFn, field) => {
+      for (const list of map.values()) {
+        const n = list.length
+        if (n <= 1) continue
+        list.sort(sortFn)
+        const span = Math.min(20, (n - 1) * 6)
+        for (let i = 0; i < n; i++) list[i][field] = -span / 2 + (span * i) / (n - 1)
+      }
+    }
+    spreadPorts(outPorts, (a, b) => ((a.yLane ?? a.yu) - (b.yLane ?? b.yu)) || (a.yu - b.yu) || (a.m.au - b.m.au), 'outOff')
+    spreadPorts(inPorts, (a, b) => ((a.yLane ?? a.yv) - (b.yLane ?? b.yv)) || (a.yv - b.yv) || (a.m.av - b.m.av), 'inOff')
+    const edges = []
+    const repByGap = new Map()
+    for (const it of edgeItems) {
+      const { k, wt, m, yu, yv, yLane, inOff, outOff } = it
       const sw = Math.min(4.5, 1 + Math.log2(wt + 1) / 2)
       const x1 = cx(m.du) - NW / 2, x2 = cx(m.dv) + NW / 2
-      const e = bezier(x1, yu, x2, yv, mainEdges.has(k) ? 'gmain' : 'gedge', sw)
-      e.key = k; e.pair = `${m.au}>${m.av}`; e.w = wt; e.pre = m.span >= 2; e.rep = m.span; e.mx = (x1 + x2) / 2; e.my = (yu + yv) / 2
+      const y1 = yu + inOff, y2 = yv + outOff
+      const cls = mainEdges.has(k) ? 'gmain' : 'gedge'
+      let e
+      if (yLane != null) {
+        // 3 段平滑绕行: 上游左边缘 → 末中间列右侧 → 水平通道穿过中间列 → 首中间列左侧 → 下游右边缘
+        const vcU = visCol[m.du], vcV = visCol[m.dv]
+        const xR = pad + (vcU - 1) * colP + NW
+        const xL = pad + (vcV + 1) * colP
+        const mxR = ((x1 + xR) / 2).toFixed(1), mxL = ((xL + x2) / 2).toFixed(1)
+        const d = `M${x1.toFixed(1)},${y1.toFixed(1)} C${mxR},${y1.toFixed(1)} ${mxR},${yLane.toFixed(1)} ${xR.toFixed(1)},${yLane.toFixed(1)} L${xL.toFixed(1)},${yLane.toFixed(1)} C${mxL},${yLane.toFixed(1)} ${mxL},${y2.toFixed(1)} ${x2.toFixed(1)},${y2.toFixed(1)}`
+        e = { d, cls, sw, mx: (xL + xR) / 2, my: yLane }
+      } else {
+        e = bezier(x1, y1, x2, y2, cls, sw)
+        e.mx = (x1 + x2) / 2; e.my = (y1 + y2) / 2
+      }
+      e.key = k; e.pair = `${m.au}>${m.av}`; e.w = wt
+      e.pre = m.span >= 2
+      e.repLbl = m.span >= 2 ? `×${m.span}` : ''
+      e.repW = e.repLbl ? Math.max(22, Math.ceil(textW(e.repLbl, '700 9.5px ui-monospace, monospace') + 10)) : 0
+      if (e.repLbl && yLane == null) {
+        if (!repByGap.has(m.dv)) repByGap.set(m.dv, [])
+        repByGap.get(m.dv).push(e)
+      }
       edges.push(e)
+    }
+    // 未走通道的 ×N 药丸若在同一列间隙内纵向过近则轻微错开
+    for (const list of repByGap.values()) {
+      if (list.length <= 1) continue
+      list.sort((a, b) => a.my - b.my)
+      for (let i = 1; i < list.length; i++) {
+        if (list[i].my - list[i - 1].my < 17) list[i].my = list[i - 1].my + 17
+      }
     }
     edges.sort((p, q) => (p.cls === 'gmain' ? 1 : 0) - (q.cls === 'gmain' ? 1 : 0))   // 主路径后画 ⇒ 压在上层
     // RS labels occupy free space beside their first AS, outside the hop model.
@@ -601,7 +843,9 @@
       const right = left + width
       const x1 = cx(start.d) + NW / 2
       const height = RS_TOP + listH + RS_BOT
-      let y = Y[start.asn]
+      const sck = start.asn + ':' + start.d
+      const sy = cellY[sck]
+      let y = Math.max(HEAD + height / 2, sy)
       const overlapsX = b => {
         const bl = b.left != null ? b.left : (b.x - NW / 2)
         const br = b.right != null ? b.right : (b.x + NW / 2)
@@ -612,10 +856,10 @@
         const gap = ((b.height || NH) + height) / 2 + ROWG
         if (Math.abs(y - b.y) < gap) y = b.y + gap
       }
-      const line = bezier(x1, Y[start.asn], left, y)
+      const line = bezier(x1, sy, left, y)
       endpoints.push({
         ...start, title, items, scrollable, listH,
-        left, right, width, x: left + width / 2, y, height, line: line.d, x1, y1: Y[start.asn],
+        left, right, width, x: left + width / 2, y, height, line: line.d, x1, y1: sy,
       })
       W = Math.max(W, right + pad)
       H = Math.max(H, y + height / 2 + ROWG)
@@ -654,19 +898,24 @@
           class:glive-wd={fl === 'withdraw'}
           stroke-width="2.2" fill="none" />
       {/if}
-      {#if e.pre}<text class="gprelbl" x={e.mx} y={e.my - 5}>×{e.rep}</text>{/if}
+      {#if e.repLbl}
+        <g class="gpretag" class:gprehi={hi || e.cls === 'gmain'}>
+          <rect class="gprebg" x={e.mx - e.repW / 2} y={e.my - 7.5} width={e.repW} height="15" rx="7.5" />
+          <text class="gprelbl" x={e.mx} y={e.my + 0.5}>{e.repLbl}</text>
+        </g>
+      {/if}
     </g>
   {/snippet}
   {#snippet node(b, dim, hot, clipId)}
     {@const nfl = liveFlash?.nodes?.get(b.asn)}
-    <g class="gnode nav" class:origin={b.origin} class:tier1={b.t1} class:hilite={hot} class:armed={selected === b.asn} class:gdimnode={dim}
+    <g class="gnode nav" class:origin={b.origin} class:tier1={b.t1} class:hilite={hot} class:armed={selected === b.ck} class:gdimnode={dim}
       class:live-ann={nfl === 'announce' || nfl === 'refresh'}
       class:live-chg={nfl === 'change'}
       class:live-wd={nfl === 'withdraw'}
       role="button" tabindex="0" aria-label="AS{b.asn}"
-      onclick={(ev) => onNodeClick(ev, b.asn)} onkeydown={(ev) => goKey(ev, b.asn)}
-      onmouseenter={() => hovered = b.asn} onmouseleave={() => { if (hovered === b.asn) hovered = null }}
-      onfocus={() => hovered = b.asn} onblur={() => { if (hovered === b.asn) hovered = null }}>
+      onclick={(ev) => onNodeClick(ev, b)} onkeydown={(ev) => goKey(ev, b.asn)}
+      onmouseenter={() => hovered = b.ck} onmouseleave={() => { if (hovered === b.ck) hovered = null }}
+      onfocus={() => hovered = b.ck} onblur={() => { if (hovered === b.ck) hovered = null }}>
       <rect class="gbox" x={b.x - NW / 2} y={b.y - NH / 2} width={NW} height={NH} rx="5" />
       {#if b.logo}
         {@const ix = b.x + b.lx}
@@ -698,7 +947,13 @@
       {#each g.endpoints as end}
         <g class:gdim={hoverSet && !hoverSet.has(end.key)}>
           <path d={end.line} class="rs-line" fill="none" />
-          {#if end.repeats > 1}<text class="gprelbl" x={end.x1 + 16} y={end.y1 - 6}>×{end.repeats}</text>{/if}
+          {#if end.repeats > 1}
+            {@const rw = Math.max(22, Math.ceil(textW(`×${end.repeats}`, '700 9.5px ui-monospace, monospace') + 10))}
+            <g class="gpretag">
+              <rect class="gprebg" x={end.x1 + 20 - rw / 2} y={end.y1 - 15.5} width={rw} height="15" rx="7.5" />
+              <text class="gprelbl" x={end.x1 + 20} y={end.y1 - 7.5}>×{end.repeats}</text>
+            </g>
+          {/if}
         </g>
       {/each}
       {#if hoverSet}
@@ -706,8 +961,8 @@
         {#each g.edges as e}{#if !hoverSet.has(e.key)}{@render edge(e, true, false)}{/if}{/each}
         {#each g.boxes as b}{#if !hoverCells?.has(b.ck)}{@render node(b, true, false, clipId)}{/if}{/each}
         {#each g.edges as e}{#if hoverSet.has(e.key)}{@render edge(e, false, true)}{/if}{/each}
-        {#each g.boxes as b}{#if hoverCells?.has(b.ck) && active !== b.asn}{@render node(b, false, false, clipId)}{/if}{/each}
-        {#each g.boxes as b}{#if active === b.asn}{@render node(b, false, true, clipId)}{/if}{/each}
+        {#each g.boxes as b}{#if hoverCells?.has(b.ck) && active !== b.ck}{@render node(b, false, false, clipId)}{/if}{/each}
+        {#each g.boxes as b}{#if active === b.ck}{@render node(b, false, true, clipId)}{/if}{/each}
       {:else}
         {#each g.edges as e}{@render edge(e, false, false)}{/each}
         {#each g.boxes as b}{@render node(b, false, false, clipId)}{/each}
@@ -875,9 +1130,12 @@
   }
   :global(.gedge) { stroke: var(--muted); opacity: .4; fill: none; }
   :global(.gmain) { stroke: var(--accent); opacity: .85; }
-  /* prepend 折叠后那条跨多列的上游边: 虚线提示"中间被 prepend 撑长" */
+  /* prepend 折叠后的上游边: 虚线 + 居中带底色 ×N 药丸标签 */
   :global(.gpre) { stroke-dasharray: 5 4; }
-  .gprelbl { font: 700 10px var(--mono); fill: var(--muted); text-anchor: middle; }
+  .gprebg { fill: var(--bg); stroke: color-mix(in srgb, var(--muted) 55%, var(--line)); stroke-width: 1; }
+  .gprelbl { font: 700 9.5px var(--mono); fill: var(--muted); text-anchor: middle; dominant-baseline: middle; }
+  .gpretag.gprehi .gprebg { stroke: var(--accent); }
+  .gpretag.gprehi .gprelbl { fill: var(--accent); }
   /* hover 高亮: 命中的可达线路加粗加深, 其余淡出 */
   :global(.ghi) { stroke: var(--accent); opacity: .95; }
   :global(.gdim) { opacity: .08; }

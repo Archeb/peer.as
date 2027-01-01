@@ -6,6 +6,11 @@ PEER.AS 的功能更新记录。仅记录**面向用户的功能性变更**（�
 Feature-level changelog for PEER.AS. Only **user-facing functional changes** are listed
 (new features, visible behavior changes); pure maintenance/refactors/data refreshes are omitted. Newest first.
 
+## 2027-01-01
+
+- **优化路由图布局与跨列连线避障。** 跨多列的 AS-path prepend 连线改为自动走行间水平通道绕过中间节点，配合按格子独立分层减交叉排布、端口分散与带底色 `×N` 药丸标签，消除连线穿盒导致的假上下游误导；hover 与点击选中改为严格按当前节点格子高亮对应上/下游路径，不再串联同 ASN 的无关分支。
+  **Improved route-graph layout and multi-column edge routing.** Multi-hop AS-path prepend edges now route smoothly through inter-row corridors around intermediate nodes, paired with per-cell Sugiyama crossing minimization, port spreading, and pill-style `×N` badges; hover and click selection now highlight only the paths passing through the exact hovered cell instead of unrelated occurrences of the same ASN.
+
 ## 2026-12-31
 
 - **前缀详情新增实时 BGP 路由图与 RIS Live 抖动流。** 在路由图标题栏可切换「快照 / 实时」（默认快照，浏览器记住偏好），实时模式直连 RIPEstat Looking Glass 与 RIPE RIS Live WebSocket，动态高亮刚发生的通告、路径变更与撤回并提供可展开实时事件流与实时去重路径表；本地快照未覆盖的 IP（裸 IP）默认自动发起实时查询。
