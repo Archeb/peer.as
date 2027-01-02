@@ -1,5 +1,7 @@
 // 实时 BGP 路由引擎: RIPEstat Looking Glass (当前全网 RIPE RIS 快照) + RIPE RIS Live WebSocket (实时 UPDATE/WITHDRAW 抖动流)。
 // 纯前端直连官方公开端点, 零后端依赖; 与 PathGraph / DetailBody 的数据结构完全对齐。
+import { int2ip, ip2range, ip6Range, bigToIp6 } from './ip.js'
+import { rdapIp } from './rdap.js'
 
 const LG_URL = 'https://stat.ripe.net/data/looking-glass/data.json'
 const RIS_LIVE_WS = 'wss://ris-live.ripe.net/v1/ws/?client=peeras-web'
@@ -10,6 +12,7 @@ const FLASH_MS = 2800
 const BATCH_MS = 250
 const MAX_EVENTS = 48
 const MAX_RECONNECT = 3
+const RDAP_PROBE_WAIT_MS = 800
 
 const _lgCache = new Map()   // resource -> { ts, data }
 
@@ -125,22 +128,84 @@ export function aggregatePeers(peerMap, prefix) {
   }
 }
 
-// ── RIPEstat Looking Glass 查询 ──
-export async function fetchLiveLookingGlass(resource, { force = false, signal } = {}) {
-  const key = normPrefix(resource)
-  if (!key) throw new Error('empty resource')
-  if (!force) {
-    const hit = _lgCache.get(key)
-    if (hit && Date.now() - hit.ts < CACHE_TTL_MS) {
-      // 返回 peerMap 的浅拷贝, 避免 RIS Live 增量变更污染缓存基线
-      return {
-        ...hit.data,
-        peerMap: new Map(hit.data.peerMap),
-        fromCache: true,
-      }
-    }
+// ── 裸 IP 兜底探测(绕过 RIPEstat IP→前缀 8h 批处理索引滞后) ──
+// RIPEstat Looking Glass 对裸 IP 会先查 8h 批处理的 IP→前缀索引; 若某前缀刚宣告/久停重播,
+// 查裸 IP 会返回空, 但直接查精确 CIDR 前缀能立刻命中各 RRC 实时 RIB。
+function isGlobalUnicast(addr, v6) {
+  if (v6) {
+    if ((addr >> 125n) !== 1n) return false           // 仅 2000::/3 为公网单播
+    if ((addr >> 96n) === 0x20010db8n) return false   // 排除 2001:db8::/32 文档段
+    return true
   }
+  const a = (addr >>> 24) & 255
+  const b = (addr >>> 16) & 255
+  const c = (addr >>> 8) & 255
+  if (a === 0 || a === 10 || a === 127 || a >= 224) return false
+  if (a === 100 && b >= 64 && b <= 127) return false
+  if (a === 169 && b === 254) return false
+  if (a === 172 && b >= 16 && b <= 31) return false
+  if (a === 192 && b === 168) return false
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return false
+  if (a === 198 && (b === 18 || b === 19)) return false
+  if (a === 198 && b === 51 && c === 100) return false
+  if (a === 203 && b === 0 && c === 113) return false
+  return true
+}
 
+// 仅对裸 IP 或超过 DFZ 最长掩码的主机/超细分 CIDR(v4 > /24, v6 > /48)启用兜底探测;
+// 明确的公网可路由前缀(v4 <= /24, v6 <= /48)若为空即代表该前缀当前确实未宣告, 不静默替换成母段。
+function parseFallbackTarget(resource) {
+  const s = String(resource || '').trim()
+  const v6 = s.includes(':')
+  const r = v6 ? ip6Range(s) : ip2range(s)
+  if (!r) return null
+  const maxRoutable = v6 ? 48 : 24
+  if (r.isCidr && r.plen <= maxRoutable) return null
+  if (!isGlobalUnicast(r.start, v6)) return null
+  return { ip: s.split('/')[0], v6, addr: r.start }
+}
+
+function cidrForLen(addr, v6, plen) {
+  if (v6) {
+    const host = 128n - BigInt(plen)
+    const net = (addr >> host) << host
+    return `${bigToIp6(net)}/${plen}`
+  }
+  const size = Math.pow(2, 32 - plen)
+  const net = addr - (addr % size)
+  return `${int2ip(net)}/${plen}`
+}
+
+function extractRdapCidrs(rdap, { addr, v6 }) {
+  const raw = rdap?.raw?.cidr0_cidrs
+  if (!Array.isArray(raw)) return []
+  const minLen = v6 ? 19 : 8
+  const maxLen = v6 ? 48 : 24
+  const out = []
+  for (const c of raw) {
+    const pfx = v6 ? c?.v6prefix : c?.v4prefix
+    const len = Number(c?.length)
+    if (!pfx || !Number.isInteger(len) || len < minLen || len > maxLen) continue
+    const r = v6 ? ip6Range(`${pfx}/${len}`) : ip2range(`${pfx}/${len}`)
+    if (!r || addr < r.start || addr > r.end) continue
+    out.push(cidrForLen(addr, v6, len))
+  }
+  return out
+}
+
+function pickBestProbe(hits) {
+  hits.sort((a, b) => {
+    const ap = a.peerMap.size, bp = b.peerMap.size
+    const dl = prefixLen(b.matchedPrefix) - prefixLen(a.matchedPrefix)
+    // 最长前缀优先(同真路由器 LPM); 两侧均 >=3 peer 避免单点误播压过正式路由
+    if (dl && ap >= 3 && bp >= 3) return dl
+    return (bp - ap) || dl
+  })
+  return hits[0]
+}
+
+async function queryLookingGlassOnce(resource, signal) {
+  const key = normPrefix(resource)
   const url = `${LG_URL}?resource=${encodeURIComponent(resource)}&sourceapp=peer.as`
   const res = await fetch(url, { signal, headers: { Accept: 'application/json' } })
   if (!res.ok) throw new Error(`RIPEstat HTTP ${res.status}`)
@@ -207,13 +272,88 @@ export async function fetchLiveLookingGlass(resource, { force = false, signal } 
     .map(([prefix, peers]) => ({ prefix, peers }))
     .sort((a, b) => (b.peers - a.peers) || (prefixLen(b.prefix) - prefixLen(a.prefix)))
 
-  const result = {
+  return {
     resource,
     matchedPrefix,
     prefixes,
     latestTime: data.latest_time || new Date().toISOString(),
     fetchedAt: Date.now(),
     peerMap,
+  }
+}
+
+async function probeCoveringPrefixes(target, signal) {
+  const { ip, v6, addr } = target
+  const tried = new Set()
+  // 复用 DetailBody/Whois 已发起的 RDAP in-flight 缓存, 零额外请求; 失败静默
+  const rdapP = rdapIp(ip).catch(() => null)
+
+  const probeWave = async cidrs => {
+    const batch = []
+    for (const c of cidrs) {
+      const k = normPrefix(c)
+      if (!tried.has(k)) { tried.add(k); batch.push(c) }
+    }
+    if (!batch.length) return null
+    const results = await Promise.all(batch.map(c =>
+      queryLookingGlassOnce(c, signal).catch(err => {
+        if (err?.name === 'AbortError' || signal?.aborted) throw err
+        return null
+      })
+    ))
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
+    const hits = results.filter(r => r && r.peerMap.size > 0)
+    return hits.length ? pickBestProbe(hits) : null
+  }
+
+  // 第一波: 覆盖绝大多数 DFZ 前缀长度(v4: /24,/23,/22; v6: /48,/44,/32), 不等 RDAP 立刻并发探测
+  const wave1 = (v6 ? [48, 44, 32] : [24, 23, 22]).map(len => cidrForLen(addr, v6, len))
+  const hit1 = await probeWave(wave1)
+  if (hit1) return hit1
+
+  // 第二波: 合并 RDAP cidr0_cidrs(限时等待避免慢 RIR 阻塞) + 其余常见 DFZ 长度
+  let timerId
+  const rdap = await Promise.race([
+    rdapP,
+    new Promise(resolve => { timerId = setTimeout(() => resolve(null), RDAP_PROBE_WAIT_MS) }),
+  ])
+  clearTimeout(timerId)
+  if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
+
+  const rdapCidrs = extractRdapCidrs(rdap, target)
+  const restLens = v6 ? [40, 36, 29] : [21, 20, 19, 18, 17, 16]
+  const wave2 = [...rdapCidrs, ...restLens.map(len => cidrForLen(addr, v6, len))]
+  return probeWave(wave2)
+}
+
+// ── RIPEstat Looking Glass 查询 ──
+export async function fetchLiveLookingGlass(resource, { force = false, signal } = {}) {
+  const key = normPrefix(resource)
+  if (!key) throw new Error('empty resource')
+  if (!force) {
+    const hit = _lgCache.get(key)
+    if (hit && Date.now() - hit.ts < CACHE_TTL_MS) {
+      // 返回 peerMap 的浅拷贝, 避免 RIS Live 增量变更污染缓存基线
+      return {
+        ...hit.data,
+        peerMap: new Map(hit.data.peerMap),
+        fromCache: true,
+      }
+    }
+  }
+
+  let result = await queryLookingGlassOnce(resource, signal)
+  if (result.peerMap.size === 0) {
+    const fallbackTarget = parseFallbackTarget(resource)
+    if (fallbackTarget) {
+      const probed = await probeCoveringPrefixes(fallbackTarget, signal)
+      if (probed) {
+        result = { ...probed, resource }
+      } else if (resource.includes('/')) {
+        // 超细分主机 CIDR(如 /32, /128)无命中时清空 matchedPrefix, 让 RIS Live 按 lessSpecific:true 监听
+        result = { ...result, matchedPrefix: '' }
+      }
+    }
   }
 
   if (_lgCache.size >= CACHE_MAX) {
@@ -222,7 +362,7 @@ export async function fetchLiveLookingGlass(resource, { force = false, signal } 
   }
   _lgCache.set(key, { ts: Date.now(), data: result })
 
-  return { ...result, peerMap: new Map(peerMap), fromCache: false }
+  return { ...result, peerMap: new Map(result.peerMap), fromCache: false }
 }
 
 // ── 实时会话控制器 (RIPEstat 打底 + RIS Live WebSocket 增量更新 + 脉冲高亮) ──

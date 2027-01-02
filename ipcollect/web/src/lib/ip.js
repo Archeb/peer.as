@@ -56,3 +56,29 @@ export function ip6Range(s) {
   const start = (base >> host) << host
   return { start, end: start | ((1n << host) - 1n), plen, isCidr: true }
 }
+
+// BigInt(128 位) -> RFC 5952 压缩格式 IPv6 地址串。
+export function bigToIp6(n) {
+  const groups = []
+  let v = BigInt(n)
+  for (let i = 0; i < 8; i++) {
+    groups.unshift(Number(v & 0xffffn))
+    v >>= 16n
+  }
+  let bestStart = -1, bestLen = 0
+  let curStart = -1, curLen = 0
+  for (let i = 0; i < 8; i++) {
+    if (groups[i] === 0) {
+      if (curStart < 0) curStart = i
+      curLen++
+      if (curLen > bestLen) { bestStart = curStart; bestLen = curLen }
+    } else {
+      curStart = -1
+      curLen = 0
+    }
+  }
+  if (bestLen < 2) return groups.map(g => g.toString(16)).join(':')
+  const head = groups.slice(0, bestStart).map(g => g.toString(16)).join(':')
+  const tail = groups.slice(bestStart + bestLen).map(g => g.toString(16)).join(':')
+  return `${head}::${tail}`
+}

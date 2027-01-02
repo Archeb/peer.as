@@ -3,7 +3,7 @@ import { S } from './store.svelte.js'
 import { SITE, features } from './site.js'
 import { ASN_LOGO, OP_LOGO, LIGHT_BG_LOGOS, DARK_BG_LOGOS } from './asn-logos.js'
 
-export { ip2int, ip6ToBig, int2ip, ip2range, ip6Range } from './ip.js'
+export { ip2int, ip6ToBig, int2ip, bigToIp6, ip2range, ip6Range } from './ip.js'
 import { int2ip, ip2range, ip6Range } from './ip.js'
 
 const OP_CLS = { '电信': 'op-ct', '联通': 'op-cu', '移动': 'op-cm', '国际': 'op-intl' }
