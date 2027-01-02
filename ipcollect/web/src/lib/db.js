@@ -790,6 +790,14 @@ export function asnNeighFilesForAsn(asn) {
   const hit = idx.filter(e => e.lo != null && e.hi != null && asn >= e.lo && asn <= e.hi).map(e => e.f)
   return hit.length ? hit : []
 }
+// Network Policies(asn_policies)按 origin_asn 数值区间索引: 单 ASN 策略只读覆盖该 asn 的 1 分片。
+export function asnPoliciesFilesForAsn(asn) {
+  const idx = S.meta?.files?.asn_policies_asn
+  const all = S.meta?.files?.asn_policies || []
+  if (!idx || !idx.length || asn == null) return all
+  const hit = idx.filter(e => e.lo != null && e.hi != null && asn >= e.lo && asn <= e.hi).map(e => e.f)
+  return hit.length ? hit : []
+}
 
 export const assetSetFiles = () => S.meta?.files?.asset_set || []   // 全部(小; 按名查集合时整扫)
 export const assetSetFilesForKey = key => _strIdxFiles('asset_set', 'asset_set_key', key)

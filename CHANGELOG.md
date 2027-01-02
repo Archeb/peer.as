@@ -6,6 +6,11 @@ PEER.AS 的功能更新记录。仅记录**面向用户的功能性变更**（�
 Feature-level changelog for PEER.AS. Only **user-facing functional changes** are listed
 (new features, visible behavior changes); pure maintenance/refactors/data refreshes are omitted. Newest first.
 
+## 2027-01-03
+
+- **新增路由策略（Network Policies）聚合与策略聚合路由图。** 查询单个 ASN（及叠加国家/城市筛选）时，可在状态栏一键切换「平铺 / 路由策略」（默认平铺，浏览器记住选择）：自动穿透共同上游并将出口策略相似的 IPv4 / IPv6 前缀合组展示（≤20 条自动展开，>20 条默认折叠，展开后按 IPv4 / IPv6 分区排列），直观呈现各上游占比、运营商区分色条、AS Prepend 归因与地域集中度；桌面端展开分组（或手机端点击聚合图按钮、ASN 详情点击策略条）即可在右侧查看整组聚合路由图（少数前缀增量路径以浅色点线区分，悬停显示覆盖率）并支持按策略组全量导出 CSV。
+  **Added Network Policies grouping and aggregated policy route graphs.** When inspecting a single ASN (with optional country/city filters), switch between Flat and Policies in the status bar (defaults to Flat, saved in browser): prefixes with similar upstream routing across IPv4 and IPv6 are clustered with automatic common-hop peeling (auto-expanded when ≤20 prefixes, collapsed when >20, split into IPv4/IPv6 sections when expanded), showing upstream shares, carrier color bars, AS prepend attribution, and regional concentration; opening a policy reveals its aggregated Tier-1 route graph in the detail panel (highlighting minority delta paths in dotted light style with hover coverage) plus full-group CSV export.
+
 ## 2027-01-01
 
 - **优化路由图布局与跨列连线避障。** 跨多列的 AS-path prepend 连线改为自动走行间水平通道绕过中间节点，配合按格子独立分层减交叉排布、端口分散与带底色 `×N` 药丸标签，消除连线穿盒导致的假上下游误导；hover 与点击选中改为严格按当前节点格子高亮对应上/下游路径，不再串联同 ASN 的无关分支。

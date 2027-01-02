@@ -2,8 +2,8 @@
   import Fa from 'svelte-fa'
   import { S } from '../lib/store.svelte.js'
   import { t } from '../lib/i18n.js'
-  import { closeInsight, hardCloseDetail, navBack, navForward, navCanBack, navCanFwd } from '../lib/queries.js'
-  import { iClose, iArrowL, iArrowR, iSpinner } from '../lib/icons.js'
+  import { closeInsight, hardCloseDetail, navBack, navForward, navCanBack, navCanFwd, openPolicyExport } from '../lib/queries.js'
+  import { iClose, iArrowL, iArrowR, iSpinner, iDownload } from '../lib/icons.js'
 
   // floating: 浮窗模式(trace 视图复用本组件展示 insight) —— 不再是右侧贴边面板, 而是可拖动/缩放的浮岛。
   // onclose: 浮窗关闭回调(由调用方清详情态)。docked(默认)模式一切照旧, 路由分析视图不受影响。
@@ -94,9 +94,16 @@
       <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
       <div class="dragbar" onmousedown={startDrag} role="separator" aria-orientation="vertical"></div>
       <div class="dbody">
-        <!-- 右上浮岛: 分区导航(左) + 后退/前进/关闭(右), 随滚动悬浮; 标题在其左侧不被遮挡 -->
+        <!-- 右上浮岛: 分区导航(左) + [Policy 导出] + 后退/前进/关闭(右), 随滚动悬浮; 标题在其左侧不被遮挡 -->
         <div class="dfloat">
           <DetailNav />
+          {#if S.detailKind === 'policy' && S.policyView?.policy}
+            <div class="island">
+              <button class="navb expb" onclick={() => openPolicyExport(S.policyView.asn, S.policyView.policy)} title={t('pol_export_btn')} aria-label={t('pol_export_btn')}>
+                <Fa icon={iDownload} />
+              </button>
+            </div>
+          {/if}
           <div class="island">
             <button class="navb" disabled={!canBack} onclick={navBack} title={t('nav_back')} aria-label={t('nav_back')}><Fa icon={iArrowL} /></button>
             <button class="navb" disabled={!canFwd} onclick={navForward} title={t('nav_fwd')} aria-label={t('nav_fwd')}><Fa icon={iArrowR} /></button>
@@ -159,6 +166,7 @@
   .navb { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; background: transparent; border: 0; border-radius: 6px; color: var(--muted); cursor: pointer; font-size: 12px; transition: all .12s; }
   .navb:hover:not(:disabled) { color: var(--fg); background: var(--line2); }
   .navb:disabled { opacity: .3; cursor: default; }
+  .navb.expb:hover { color: var(--accent); }
   .navb.close:hover { color: #ef4444; }
 
   @media (max-width: 820px) {

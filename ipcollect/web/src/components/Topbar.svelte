@@ -10,8 +10,18 @@
   import Field from './Field.svelte'
   import SearchBox from './SearchBox.svelte'
 
-  // 结果分页 / 导出栏: 仅 global/country/subnet 表格模式且有行时显示。
+  // 结果分页 / 导出栏: 仅 global/country/subnet 表格模式且有行时显示。策略分组模式全量按组懒展开，不显示平铺分页器。
   let tableMode = $derived(['global', 'country', 'subnet'].includes(S.mode) && S.rows.length > 0)
+  let hasPolicies = $derived(!!(S.policies?.items?.length))
+  let inPolicyGroups = $derived(hasPolicies && S.policyMode)
+  let multiPolicy = $derived(inPolicyGroups && (S.policies?.items?.length || 0) > 1)
+  function setPolicyMode(on) {
+    S.policyMode = !!on
+    try { localStorage.setItem('ipc-policy-mode', on ? '1' : '0') } catch { /* ignore */ }
+  }
+  function togglePolicyExpandAll() {
+    S.policyExpandReq = { seq: S.policyExpandReq.seq + 1, expand: !S.policyAllExpanded }
+  }
   let cc = $derived(resolveCC(S.filters.cc))
   $effect(() => { if (cc && !S.cities) db.ensureCities?.() })
   let cities = $derived((cc && (S.cities?.[cc] || S.meta?.cities?.[cc])) || [])
@@ -89,15 +99,30 @@
   </div>
   <div class="statusline">
     {#if S.scanStatus || S.busy}<span class="spin"><Fa icon={iSpinner} spin /></span>{/if}
-    <span class="msg" role="status">{S.scanStatus || S.msg}</span>
+    <span class="msg" role="status">{S.scanStatus || (inPolicyGroups ? `${S.msg} · ${t('pol_groups_n').replace('{n}', S.policies.items.length)}` : S.msg)}</span>
     {#if tableMode && !S.scanStatus && !S.streaming}
       <div class="resbar">
-        <div class="pager">
-          <button class="pgbtn" disabled={S.page === 0} onclick={() => gotoPage(-1)} title={t('page_prev')} aria-label={t('page_prev')}><Fa icon={iArrowL} /></button>
-          <span class="pgn">{t('page_n').replace('{n}', (S.page || 0) + 1)}</span>
-          <button class="pgbtn" disabled={!S.more} onclick={() => gotoPage(1)} title={t('page_next')} aria-label={t('page_next')}><Fa icon={iArrowR} /></button>
-        </div>
-        <button class="expbtn" disabled={!canExport()} onclick={() => (S.exportOpen = true)} title={t('exp_title')}>
+        {#if multiPolicy}
+          <button type="button" class="expbtn" onclick={togglePolicyExpandAll}>
+            <span>{S.policyAllExpanded ? t('pol_collapse_all') : t('pol_expand_all')}</span>
+          </button>
+        {/if}
+        {#if !inPolicyGroups}
+          <div class="pager">
+            <button class="pgbtn" disabled={S.page === 0} onclick={() => gotoPage(-1)} title={t('page_prev')} aria-label={t('page_prev')}><Fa icon={iArrowL} /></button>
+            <span class="pgn">{t('page_n').replace('{n}', (S.page || 0) + 1)}</span>
+            <button class="pgbtn" disabled={!S.more} onclick={() => gotoPage(1)} title={t('page_next')} aria-label={t('page_next')}><Fa icon={iArrowR} /></button>
+          </div>
+        {/if}
+        {#if hasPolicies}
+          <div class="polseg" role="radiogroup" aria-label={t('pol_title')}>
+            <button type="button" class="ps-opt" class:on={!S.policyMode} role="radio" aria-checked={!S.policyMode}
+              onclick={() => setPolicyMode(false)}>{t('pol_mode_flat')}</button>
+            <button type="button" class="ps-opt" class:on={S.policyMode} role="radio" aria-checked={S.policyMode}
+              onclick={() => setPolicyMode(true)}>{t('pol_mode_group')}</button>
+          </div>
+        {/if}
+        <button class="expbtn" disabled={!canExport()} onclick={() => { S.exportOverride = null; S.exportOpen = true }} title={t('exp_title')}>
           <Fa icon={iDownload} /> <span>{t('export_btn')}</span>
         </button>
       </div>
@@ -242,6 +267,16 @@
   .expbtn:hover:not(:disabled) { color: var(--accent); border-color: var(--accent); background: var(--accent-dim); }
   .expbtn:disabled { opacity: .4; cursor: default; }
   .expbtn :global(svg) { width: 11px; }
+  .polseg {
+    display: inline-flex; align-items: center; height: 26px; padding: 2px; gap: 2px;
+    background: var(--inbg); border: 1px solid var(--line); border-radius: 6px; user-select: none;
+  }
+  .ps-opt {
+    height: 100%; padding: 0 9px; border: 0; border-radius: 4px; background: transparent;
+    color: var(--muted); font: 600 11px var(--sans); cursor: pointer; white-space: nowrap; transition: all .12s;
+  }
+  .ps-opt:hover { color: var(--fg); }
+  .ps-opt.on { background: var(--accent); color: var(--accent-fg); }
   .numbox:disabled { opacity: .45; cursor: not-allowed; }
   .chk input:disabled ~ span { opacity: .45; }
   /* Field 组件被禁用时统一变暗(兼容根为 input 或包裹 input 两种结构) */

@@ -21,7 +21,7 @@
     busy = false
   })
 
-  const close = () => { if (!busy) S.exportOpen = false }
+  const close = () => { if (!busy) { S.exportOpen = false; S.exportOverride = null } }
   function toggle(k) { sel.has(k) ? sel.delete(k) : sel.add(k); sel = new Set(sel) }
   const selAll = () => (sel = new Set(cols.map(c => c.key)))
   const selNone = () => (sel = new Set())
@@ -35,6 +35,7 @@
       S.msg = t('exp_done').replace('{n}', (r.n || 0).toLocaleString())
         + (r.capped ? t('exp_capped').replace('{cap}', CAP.toLocaleString()) : '')
       S.exportOpen = false
+      S.exportOverride = null
     } else {
       S.msg = t('exp_fail') + (r.error ? ': ' + r.error : '')
     }
@@ -45,8 +46,8 @@
   <div class="modal" onclick={(e) => e.target === e.currentTarget && close()} role="presentation">
     <div class="modal-box">
       <button class="close" onclick={close} aria-label="close"><Fa icon={iClose} /></button>
-      <h2><Fa icon={iDownload} /> {t('exp_title')}</h2>
-      <p class="desc">{t('exp_desc')}</p>
+      <h2><Fa icon={iDownload} /> {t('exp_title')}{#if S.exportOverride} · AS{S.exportOverride.asn} #{S.exportOverride.policy.policy_key || S.exportOverride.policy.policy_id}{/if}</h2>
+      <p class="desc">{S.exportOverride ? t('pol_export_desc').replace('{n}', (S.exportOverride.rows?.length || 0).toLocaleString()) : t('exp_desc')}</p>
 
       <div class="bulk">
         <button onclick={selAll}>{t('exp_all')}</button>

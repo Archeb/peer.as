@@ -5,6 +5,7 @@ import { q, queryPage, rsQueryPage, rpList, pathsFileFor, pathsearchFilesForOrig
   byoriginFilesForOrigin, byoriginFilesForOrigins, originCountsFiles,
   prefixesFilesForRange, irrFilesForRange,
   assetSetFiles, assetSetFilesForKey, assetMemberFilesForKey, assetMemberOfFilesForKey, asnNeighFilesForAsn,
+  asnPoliciesFilesForAsn,
   peeringdbFiles, peeringdbNetFilesForAsn, peeringdbNetixlanFilesForAsn, peeringdbNetixlanFilesForIx,
   peeringdbNetfacFilesForAsn, peeringdbIxFilesForIx, peeringdbIxlanFilesForIx, peeringdbIxfacFilesForIx,
   ensureEngine, ensureBasic, ensureMeta, ensureCities, refreshMeta } from './db.js'
@@ -121,6 +122,169 @@ const nextDetailGen = () => ++_detailGen
 let _lastOriginCache = null   // { asn, fam, ver, rows }
 // 当前 S.rows 生成时的 meta.version: 数据后台刷新后若左侧表未重搜, 点击行时据此直接按 prefix 定位新 pid。
 let _rowsVer = ''
+// Network Policies 缓存:
+// 1) _asnPolicyCache: ver:asn -> parsed policy[] (最多保留 32 个 ASN)
+// 2) _policyRowsCache: 当前左侧策略视图按 policy_id 分桶好的全量行(非 Proxy, 避免大数组进 Svelte $state)
+const _asnPolicyCache = new Map()
+let _policyRowsCache = null   // { asn, cc, city, fam, inclLow, ver, byPolicy: Map<number, {v4: [], v6: []}> }
+
+function _safeJson(s, fallback) {
+  if (!s) return fallback
+  if (typeof s !== 'string') return s
+  try { return JSON.parse(s) } catch { return fallback }
+}
+
+function parsePolicyRow(r) {
+  return {
+    origin_asn: Number(r.origin_asn),
+    policy_id: Number(r.policy_id),
+    policy_key: String(r.policy_key || ''),
+    via_asns: _safeJson(r.via_asns, []),
+    upstreams: _safeJson(r.upstreams, []),
+    n_v4: Number(r.n_v4 || 0),
+    n_v6: Number(r.n_v6 || 0),
+    n_total: Number(r.n_total || 0),
+    all_v4: Number(r.n_v4 || 0),
+    all_v6: Number(r.n_v6 || 0),
+    low_vis: !!r.low_vis,
+    direct_peering: !!r.direct_peering,
+    is_other: !!r.is_other,
+    geo_hint: _safeJson(r.geo_hint, null),
+    graph_paths: _safeJson(r.graph_paths, []),
+  }
+}
+
+export async function loadAsnPolicies(asn, stale) {
+  asn = +asn
+  if (!S.meta?.has_policies || !Number.isFinite(asn)) return []
+  const ck = `${S.meta.version || ''}:${asn}`
+  if (_asnPolicyCache.has(ck)) return _asnPolicyCache.get(ck)
+  const files = asnPoliciesFilesForAsn(asn)
+  if (!files.length) return []
+  try {
+    const raw = await lookup(
+      () => keyed(files, 'origin_asn', asn),
+      () => q(`SELECT * FROM ${rpList(files)} WHERE origin_asn=${asn} ORDER BY policy_id`, stale),
+      stale,
+    )
+    if (stale?.()) return []
+    const parsed = (raw || []).map(parsePolicyRow).sort((a, b) => a.policy_id - b.policy_id)
+    if (_asnPolicyCache.size >= 32) _asnPolicyCache.delete(_asnPolicyCache.keys().next().value)
+    _asnPolicyCache.set(ck, parsed)
+    return parsed
+  } catch (e) {
+    console.warn('loadAsnPolicies failed', asn, e)
+    return []
+  }
+}
+
+// 同步读取当前内存桶缓存中的某 policy_id 行(零异步/零闪烁); 未命中返回 null。
+export function peekPolicyGroupRows(asn, policyId) {
+  asn = +asn; policyId = +policyId
+  const f = S.filters
+  const fam = f.fam || 'all', inclLow = !!f.incllow, ver = S.meta?.version || ''
+  const cc = resolveCC(f.cc) || '', city = (f.city || '').trim()
+  if (_policyRowsCache
+      && _policyRowsCache.asn === asn
+      && _policyRowsCache.cc === cc
+      && _policyRowsCache.city === city
+      && _policyRowsCache.fam === fam
+      && _policyRowsCache.inclLow === inclLow
+      && _policyRowsCache.ver === ver) {
+    return _policyRowsCache.byPolicy.get(policyId) || { v4: [], v6: [] }
+  }
+  return null
+}
+
+// 获取当前策略分组上下文中某 policy_id 的 { v4, v6 } 行数组(先走内存桶缓存，未命中则按需查 byorigin)。
+export async function getPolicyGroupRows(asn, policyId) {
+  const hit = peekPolicyGroupRows(asn, policyId)
+  if (hit) return hit
+  asn = +asn; policyId = +policyId
+  const f = S.filters
+  const inclLow = !!f.incllow
+  const psAll = S.meta?.has_byorigin ? byoriginFilesForOrigin(asn) : null
+  const psFiles = psAll ? byFam(psAll) : []
+  if (!psFiles.length) return { v4: [], v6: [] }
+  const all = await lookup(
+    () => originRows(psFiles, asn),
+    () => q(`SELECT pid, prefix, cc, origin_asn,${S.meta?.has_rpki ? ' rpki,' : ''}${S.meta?.has_irr ? ' irr,' : ''}${S.meta?.has_n_origins ? ' n_origins,' : ''} policy_id, n_paths, best_path FROM ${rpList(psFiles)} WHERE origin_asn=${asn} AND policy_id=${policyId} ORDER BY n_paths DESC`),
+  )
+  const v4 = [], v6 = []
+  for (const r of all) {
+    if (Number(r.policy_id || 0) !== policyId) continue
+    const is6 = (r.prefix || '').includes(':')
+    if (!inclLow && r.n_paths < Math.ceil(lowCutFor(is6))) continue
+    ;(is6 ? v6 : v4).push(r)
+  }
+  return { v4, v6 }
+}
+
+function buildPolicyBuckets(rows, policies, { asn, cc, city, fam, inclLow }) {
+  const byPolicy = new Map()
+  for (const r of rows) {
+    const pidId = Number(r.policy_id || 0)
+    if (!pidId) continue
+    let bucket = byPolicy.get(pidId)
+    if (!bucket) { bucket = { v4: [], v6: [] }; byPolicy.set(pidId, bucket) }
+    ;((r.prefix || '').includes(':') ? bucket.v6 : bucket.v4).push(r)
+  }
+  const items = []
+  let totalPrefixes = 0
+  for (const p of policies) {
+    const b = byPolicy.get(p.policy_id)
+    const n4 = b ? b.v4.length : 0
+    const n6 = b ? b.v6.length : 0
+    const nt = n4 + n6
+    if (nt <= 0) continue
+    totalPrefixes += nt
+    items.push({ ...p, n_v4: n4, n_v6: n6, n_total: nt })
+  }
+  items.sort((a, b) => (b.n_total - a.n_total) || (a.policy_id - b.policy_id))
+  _policyRowsCache = { asn, cc: cc || '', city: city || '', fam, inclLow, ver: S.meta?.version || '', byPolicy }
+  return items.length ? { asn, cc: cc || '', city: city || '', items, totalPrefixes, loading: false } : null
+}
+
+// 打开策略详情抽屉(聚合路由图 + 上游占比/Prepend 明细)
+export async function showPolicy(asn, policyOrKey, { push = true } = {}) {
+  asn = +asn
+  const gen = nextDetailGen()
+  S.selectedPid = null
+  S.insight = null
+  let pol = typeof policyOrKey === 'object' ? policyOrKey : null
+  if (!pol) {
+    S.detailKind = 'policy'
+    S.policyView = { asn, name: asnName(asn), policy: null, loading: true }
+    const list = await loadAsnPolicies(asn, () => gen !== _detailGen)
+    if (gen !== _detailGen) return
+    pol = list.find(x => x.policy_key === String(policyOrKey) || String(x.policy_id) === String(policyOrKey))
+    if (!pol) { showAsn(asn); return }
+  }
+  S.detailKind = 'policy'
+  S.policyView = { asn, name: asnName(asn), policy: pol, loading: false }
+  if (push && S.view !== 'trace' && S.view !== 'whois') {
+    go(`/${asn}?policy=${encodeURIComponent(pol.policy_key)}`)
+  }
+}
+
+// 一键导出指定策略组下的全量前缀(复用 ExportModal)
+export async function openPolicyExport(asn, policy) {
+  if (!policy) return
+  const { v4, v6 } = await getPolicyGroupRows(asn, policy.policy_id)
+  const rows = [...v4, ...v6]
+  const cc = resolveCC(S.filters.cc) || ''
+  const cols = cc
+    ? `pid, prefix, city, province, plen, origin_asn,${S.meta?.has_rpki ? ' rpki,' : ''}${S.meta?.has_irr ? ' irr,' : ''}${S.meta?.has_n_origins ? ' n_origins,' : ''} n_paths, segs, best_path`
+    : `pid, prefix, cc, origin_asn,${S.meta?.has_rpki ? ' rpki,' : ''}${S.meta?.has_irr ? ' irr,' : ''}${S.meta?.has_n_origins ? ' n_origins,' : ''} n_paths, best_path`
+  S.exportOverride = {
+    asn: +asn,
+    policy,
+    rows,
+    cc,
+    cols,
+  }
+  S.exportOpen = true
+}
 export function scheduleSearch(ms = 700) { clearTimeout(_timer); _timer = setTimeout(runSearch, ms) }
 export function searchNow() { clearTimeout(_timer); runSearch() }
 
@@ -136,6 +300,8 @@ export async function runSearch(keepPage = false, { forceOpenAsn = false, _retri
     if (stale()) return
   }
   _tableQuery = null                 // 默认清空; 仅 global/country/subnet 分支重新缓存
+  S.policies = null
+  _policyRowsCache = null
   const f = S.filters
   // 精确框(子网/express)优先：非空即抢占，其余筛选忽略(并在 UI 禁用)。
   const probe = classifyQuery(f.ip)
@@ -212,6 +378,9 @@ export async function runSearch(keepPage = false, { forceOpenAsn = false, _retri
   const moasCol = S.meta?.has_n_origins ? ' n_origins,' : ''
   // RPKI/IRR 状态列(门控: 旧数据无此列不 SELECT)。结尾留逗号以拼进列表。
   const statSel = (S.meta?.has_rpki ? ' rpki,' : '') + (S.meta?.has_irr ? ' irr,' : '')
+  const wantPolicy = boxAsn != null && !hasPath && !!S.meta?.has_policies
+  const polCol = wantPolicy ? ' policy_id,' : ''
+  const policyPromise = wantPolicy ? loadAsnPolicies(boxAsn, stale) : null
 
   // ── IX Route Server 过滤分支(ix:* / ix:<名> / rs:<ASN>) ──
   // 直接扫轻量 rs_paths(15MB) 再联表 prefixes(15MB)，无需扫 300MB+ pathsearch，也不污染主 AS_PATH 语义。
@@ -311,7 +480,7 @@ export async function runSearch(keepPage = false, { forceOpenAsn = false, _retri
     if (!geoFiles.length) { S.rows = []; S.mode = 'country'; S.msg = t('no_data_cc'); return }
     scanFileCount = geoFiles.length
     fromExpr = rpList(geoFiles)
-    cols = `pid, prefix, city, province, plen, origin_asn,${statSel}${moasCol} n_paths, segs, best_path`
+    cols = `pid, prefix, city, province, plen, origin_asn,${statSel}${moasCol}${polCol} n_paths, segs, best_path`
     if (city) {
       if (hasPath) S.scanStatus = t('querying')
       const cities = S.cities || S.meta?.cities || await ensureCities()
@@ -340,7 +509,7 @@ export async function runSearch(keepPage = false, { forceOpenAsn = false, _retri
     if (useBy) originFiles = psFiles
     scanFileCount = psFiles.length
     fromExpr = rpList(psFiles)
-    cols = `pid, prefix, cc, origin_asn,${statSel}${moasCol} n_paths, best_path`
+    cols = `pid, prefix, cc, origin_asn,${statSel}${moasCol}${polCol} n_paths, best_path`
   }
   // 新数据按「所有匹配路径的 peer 观测权重 / 本前缀导出观测权重」判断主导性。不能用某一条
   // 完整代表路径代替全球 peer 分布：不同观察者的左侧 AS 天然会把同一主流走廊拆成许多路径。
@@ -386,7 +555,7 @@ export async function runSearch(keepPage = false, { forceOpenAsn = false, _retri
     S.sortKey = weightedPath ? 'match_ratio' : 'n_paths'; S.sortDir = -1
     prependStreamRows(fresh, limit)
   }
-  let rows
+  let rows, allOriginRows = null, geoPolicyRows = null
   try {
     if (!cachedPath) {
       S.streaming = true
@@ -402,17 +571,34 @@ export async function runSearch(keepPage = false, { forceOpenAsn = false, _retri
     const sqlPage = () => hasPath
       ? pathPage(table, limit + 1, off, stale, report, onPartial, previewCap)
       : queryPage(table, limit + 1, off, stale, null, onPartial, previewCap)
-    rows = originFiles ? await lookup(async () => {
-      const all = await originRows(originFiles, boxAsn ?? originAsns.map(Number), (chunk) => {
-        if (stale()) return
-        const part = chunk
-          .filter(r => inclLow || r.n_paths >= Math.ceil(lowCutFor(r.prefix.includes(':'))))
-          .sort((a, b) => b.n_paths - a.n_paths)
-        if (part.length) onPartial(part)
-      })
-      return all.filter(r => inclLow || r.n_paths >= Math.ceil(lowCutFor(r.prefix.includes(':'))))
-        .slice(off, off + limit + 1)
-    }, sqlPage, stale) : await sqlPage()
+    if (originFiles) {
+      rows = await lookup(async () => {
+        const all = await originRows(originFiles, boxAsn ?? originAsns.map(Number), (chunk) => {
+          if (stale()) return
+          const part = chunk
+            .filter(r => inclLow || r.n_paths >= Math.ceil(lowCutFor(r.prefix.includes(':'))))
+            .sort((a, b) => b.n_paths - a.n_paths)
+          if (part.length) onPartial(part)
+        })
+        const filtered = all.filter(r => inclLow || r.n_paths >= Math.ceil(lowCutFor(r.prefix.includes(':'))))
+        if (wantPolicy) allOriginRows = filtered
+        return filtered.slice(off, off + limit + 1)
+      }, async () => {
+        if (wantPolicy) {
+          const allSql = await queryPage(table, 100000, 0, stale, null, onPartial, previewCap)
+          allOriginRows = allSql
+          return allSql.slice(off, off + limit + 1)
+        }
+        return sqlPage()
+      }, stale)
+    } else if (wantPolicy && cc) {
+      // 国家/城市 + 单 ASN: 一次拉全该地区下该 ASN 的全部行(通常远小于 5 万)，同时喂策略分组与表格分页
+      const allGeo = await queryPage(table, 50000, 0, stale, null, onPartial, previewCap)
+      geoPolicyRows = allGeo
+      rows = allGeo.slice(off, off + limit + 1)
+    } else {
+      rows = await sqlPage()
+    }
     if (stale()) return
     _tableQuery = table
   } catch (e) {
@@ -438,6 +624,15 @@ export async function runSearch(keepPage = false, { forceOpenAsn = false, _retri
   _rowsVer = S.meta?.version || ''
   S.mode = targetMode
   S.sortKey = weightedPath ? 'match_ratio' : 'n_paths'; S.sortDir = -1
+  if (wantPolicy && policyPromise) {
+    const pols = await policyPromise
+    if (!stale() && pols.length) {
+      const sourceRows = allOriginRows || geoPolicyRows || S.rows
+      S.policies = buildPolicyBuckets(sourceRows, pols, {
+        asn: boxAsn, cc, city, fam: f.fam || 'all', inclLow,
+      })
+    }
+  }
   if (canReuseOrigin) {
     const prefetched = (limit >= 400 || !more) ? rows.slice(0, 400) : null
     if (prefetched) _lastOriginCache = { asn: boxAsn, fam: f.fam || 'all', ver: S.meta?.version || '', rows: prefetched }
@@ -476,6 +671,7 @@ async function originRows(files, asn, onPartial) {
   if (S.meta.has_n_origins) columns.push('n_origins')
   if (S.meta.has_rpki) columns.push('rpki')
   if (S.meta.has_irr) columns.push('irr')
+  if (S.meta.has_policies) columns.push('policy_id')
   return (await keyed(files, 'origin_asn', asn, columns, onPartial)).sort((a, b) => b.n_paths - a.n_paths)
 }
 
@@ -1031,6 +1227,11 @@ export async function showAsn(asn, { prefetchedPrefixes = null, gen = null } = {
   }
   if (isStale()) return
   // 反查该 ASN 被哪些 as-set 直接包含(member-of), 异步补到面板。
+  if (S.meta?.has_policies && S.asnView?.asn === asn && !S.asnView.error) {
+    loadAsnPolicies(asn, isStale).then(ps => {
+      if (!isStale() && S.asnView?.asn === asn) S.asnView = { ...S.asnView, policies: ps }
+    })
+  }
   if (S.meta?.has_asset && S.asnView?.asn === asn && !S.asnView.error) {
     loadMemberOf('AS' + asn, isStale).then(ms => {
       if (!isStale() && S.asnView?.asn === asn) S.asnView = { ...S.asnView, memberOf: ms }
@@ -1564,9 +1765,10 @@ export function gotoPage(delta) {
 }
 export function canExport() { return !!_tableQuery && S.rows.length > 0 }
 
-// 导出列注册表: 仅列出当前 _tableQuery 真正取得的列(按 cols 串 + meta 门控)。值函数从结果行取/廉价派生(AS 名/地理)。
+// 导出列注册表: 仅列出当前 _tableQuery(或 S.exportOverride)真正取得的列。值函数从结果行取/廉价派生(AS 名/地理)。
 function colDefs() {
-  const tq = _tableQuery || {}, has = s => (tq.cols || '').includes(s), cc = tq.cc || ''
+  const ov = S.exportOverride
+  const tq = ov || _tableQuery || {}, has = s => (tq.cols || '').includes(s), cc = tq.cc || ''
   return [
     { key: 'prefix', label: t('col_prefix'), on: true, val: r => r.prefix },
     { key: 'origin', label: t('col_origin'), on: true, val: r => r.origin_asn },
@@ -1591,21 +1793,28 @@ export function exportColumns() { return colDefs().map(c => ({ key: c.key, label
 function csvEsc(v) { v = v == null ? '' : String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v }
 function exportFilename() {
   const d = new Date(), p = n => String(n).padStart(2, '0')
-  return `peer.as_${S.mode}_${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}.csv`
+  const ov = S.exportOverride
+  const tag = ov ? `AS${ov.asn}_policy_${ov.policy.policy_key || ov.policy.policy_id}` : S.mode
+  return `peer.as_${tag}_${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}.csv`
 }
-// 完整导出当前搜索结果为 CSV: 复用 _tableQuery, 去 offset、大上限(CAP)取全量, 取所选列。返回 {ok,n,capped}。
+// 完整导出当前搜索结果(或当前策略组)为 CSV。返回 {ok,n,capped}。
 const EXPORT_CAP = 100000
 export async function exportCsv(keys) {
-  if (!_tableQuery) return { ok: false }
+  const ov = S.exportOverride
+  if (!ov && !_tableQuery) return { ok: false }
   const defs = colDefs().filter(c => keys.includes(c.key))
   if (!defs.length) return { ok: false }
-  const { src, where, cols, order } = _tableQuery
   let rows
-  try {
-    rows = _tableQuery.ranked ? await queryPage(_tableQuery, EXPORT_CAP)
-      : await q(`SELECT ${cols} FROM ${src} ${where ? 'WHERE ' + where : ''} ORDER BY ${order} LIMIT ${EXPORT_CAP}`)
+  if (ov?.rows) {
+    rows = ov.rows.slice(0, EXPORT_CAP)
+  } else {
+    const { src, where, cols, order } = _tableQuery
+    try {
+      rows = _tableQuery.ranked ? await queryPage(_tableQuery, EXPORT_CAP)
+        : await q(`SELECT ${cols} FROM ${src} ${where ? 'WHERE ' + where : ''} ORDER BY ${order} LIMIT ${EXPORT_CAP}`)
+    }
+    catch (e) { return { ok: false, error: e.message } }
   }
-  catch (e) { return { ok: false, error: e.message } }
   const head = defs.map(c => csvEsc(c.label)).join(',')
   const body = rows.map(r => defs.map(c => csvEsc(c.val(r))).join(',')).join('\n')
   const csv = '﻿' + head + '\n' + body + '\n'   // BOM: Excel 正确识别 UTF-8(中文不乱码)
@@ -1619,6 +1828,7 @@ export async function exportCsv(keys) {
 
 function currentDetailQuery() {
   if (S.detailKind === 'asn' && S.asnView?.asn) return 'AS' + S.asnView.asn
+  if (S.detailKind === 'policy' && S.policyView?.asn) return 'AS' + S.policyView.asn
   if (S.detailKind === 'prefix' && (S.insight?.prefix || S.insight?.bareIp)) return S.insight.prefix || S.insight.bareIp
   if (S.detailKind === 'domain' && S.domainView?.domain) return S.domainView.domain
   return ''
@@ -1689,9 +1899,10 @@ export function navCanFwd() { return S.nav.idx < S.nav.max }
 export function navBack() { if (navCanBack()) history.back() }
 export function navForward() { if (navCanFwd()) history.forward() }
 
-function closeDetailState() { nextDetailGen(); S.detailKind = null; S.selectedPid = null; S.insight = null; S.asnView = null; S.domainView = null }
-// 智能关闭: 看子页(prefix/asn)且有主体上下文(ASN 或 域名) -> 先返回主体页; 否则真正关闭(再点即关)。
+function closeDetailState() { nextDetailGen(); S.detailKind = null; S.selectedPid = null; S.insight = null; S.asnView = null; S.domainView = null; S.policyView = null }
+// 智能关闭: 看子页(prefix/policy/asn)且有主体上下文(ASN 或 域名) -> 先返回主体页; 否则真正关闭(再点即关)。
 export function closeInsight() {
+  if (S.detailKind === 'policy' && S.policyView?.asn) { showAsn(S.policyView.asn); return }
   if (S.detailKind === 'prefix' && S.subject?.kind === 'asn') { showAsn(S.subject.id); return }
   if (S.detailKind !== 'domain' && S.subject?.kind === 'domain') { showDomain(S.subject.id); return }
   hardCloseDetail()
@@ -1811,7 +2022,13 @@ export async function applyRoute({ initial = false } = {}) {
       const probe = classifyQuery(path)
       S.filters.ip = path
       if (probe.kind === 'asn') {
-        await runSearch(false, { forceOpenAsn: true })
+        const polParam = (sp.get('policy') || '').trim()
+        if (polParam && S.meta?.has_policies) {
+          await runSearch(false, { forceOpenAsn: false })
+          await showPolicy(probe.asn, polParam, { push: false })
+        } else {
+          await runSearch(false, { forceOpenAsn: true })
+        }
       } else {
         await runSearch()
         if (probe.kind === 'ipv4' || probe.kind === 'ipv6') await openPrefixByString(path)

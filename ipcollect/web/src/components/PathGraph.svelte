@@ -4,6 +4,7 @@
   import Fa from 'svelte-fa'
   import { iNet, iClose, iZoomIn, iZoomOut, iCopy, iDownload, iCheck } from '../lib/icons.js'
   import { truncToTier1, asnName, asnLogo, isTier1, flagSrc, stripRsAsn } from '../lib/bgp.js'
+  import { t } from '../lib/i18n.js'
   import { loadRouteServers, loadIxpList, openIxpBrowser, showAsn } from '../lib/queries.js'
   let { rec, liveFlash = null, liveMode = false } = $props()
   const goKey = (e, asn) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); showAsn(asn) } }
@@ -349,14 +350,18 @@
   })
 
   function compute(rec, rsPaths, ixMap, isLive) {
-    const v6 = rec.prefix?.includes(':')
-    let tierPaths = (rec.paths || []).filter(p => p.asns?.some(a => isTier1(a, v6)))
+    const isPolicy = !!rec.isPolicy
+    const v6 = isPolicy ? !!rec.hasV6 : rec.prefix?.includes(':')
+    const policyTotal = Number(rec.policyTotal || 0)
+    let tierPaths = isPolicy
+      ? (rec.paths || [])
+      : (rec.paths || []).filter(p => p.asns?.some(a => isTier1(a, v6)))
     if (!tierPaths.length && isLive && rec.paths?.length) {
       // 实时视角若该前缀暂无 Tier-1 路径(如局部可见或刚撤回大半), 兜底展示全部实时观测路径
       tierPaths = rec.paths
     }
     const raw = [...tierPaths, ...rsPaths]
-    const visiblePath = p => p.feed ? stripRsAsn(p.asns, p.feed.asn) : truncToTier1(rawOf(p), v6)
+    const visiblePath = p => p.feed ? stripRsAsn(p.asns, p.feed.asn) : (isPolicy ? rawOf(p) : truncToTier1(rawOf(p), v6))
     // A matching raw path already includes the RS peer in its aggregate.
     // Only the part beyond the first Tier-1 can add weight to the existing graph.
     const covered = new Map()
@@ -379,15 +384,27 @@
       return seq
     }
     const cellD = new Map()          // asn -> Set(距离): 该 AS(折叠 prepend 后)出现过的列
+    const cellCore = new Set()       // 至少被 1 条核心(非 minor)路径经过的格子键
+    const cellCov = new Map()        // 格子键 -> 最大前缀覆盖数(仅 policy 模式)
     const edgeW = new Map()          // 边键 -> Σpeers
+    const edgeCore = new Set()       // 至少被 1 条核心(非 minor)路径经过的边键
+    const edgeCov = new Map()        // 边键 -> 最大前缀覆盖数(仅 policy 模式)
     const edgeMeta = new Map()       // 边键 -> {au,du,av,dv,span}
     const nodeEdges = {}             // 格子键("asn:距离" 或 rs key) -> Set(边键): 经过该格子的路径全部边(hover 用)
     const nodeCells = {}             // 格子键 -> Set("asn:距离"): 经过该格子的路径上的全部格子(不串连同 AS 的其它列)
     const starts = new Map()
     for (const p of raw) {
       const a = visiblePath(p), n = a.length, w = p.peers || 1
+      const isMinor = !!(isPolicy && p.minor)
+      const pCov = Number(p.pfxCount || 0)
       const seq = collapsePath(a)
-      for (const s of seq) { if (!cellD.has(s.asn)) cellD.set(s.asn, new Set()); cellD.get(s.asn).add(s.d) }
+      for (const s of seq) {
+        if (!cellD.has(s.asn)) cellD.set(s.asn, new Set())
+        cellD.get(s.asn).add(s.d)
+        const sck = s.asn + ':' + s.d
+        if (!isMinor) cellCore.add(sck)
+        if (pCov > (cellCov.get(sck) || 0)) cellCov.set(sck, pCov)
+      }
       const ek = []
       const coveredLength = p.feed ? covered.get(a.join(' ')) || 0 : 0
       if (p.feed) {
@@ -401,6 +418,8 @@
         const lo = seq[j], hi = seq[j + 1]                           // lo 靠 origin(小 d), hi 靠上游(大 d)
         const k = ek2(hi.asn, hi.d, lo.asn, lo.d)
         edgeW.set(k, (edgeW.get(k) || 0) + (hi.d < coveredLength ? 0 : w))
+        if (!isMinor) edgeCore.add(k)
+        if (pCov > (edgeCov.get(k) || 0)) edgeCov.set(k, pCov)
         if (!edgeMeta.has(k)) edgeMeta.set(k, { au: hi.asn, du: hi.d, av: lo.asn, dv: lo.d, span: hi.d - lo.d })
         ek.push(k)
       }
@@ -411,9 +430,10 @@
         (nodeCells[node] = nodeCells[node] || new Set()); for (const c of pcells) nodeCells[node].add(c)
       }
     }
-    // 主路径 = 被最多采集点看到(peers)的那条 ⇒ 事实最偏好; 同票优先 is_best, 再取更短。accent 高亮其边。
+    // 主路径 = 被最多采集点看到(peers)的核心路径 ⇒ 事实最偏好; 同票优先 is_best, 再取更短。accent 高亮其边。
     let bp = null
     for (const p of tierPaths) {
+      if (isPolicy && p.minor) continue
       const sc = [p.peers || 0, p.is_best ? 1 : 0, -(p.asns.length)]
       if (!bp || sc[0] > bp.sc[0] || (sc[0] === bp.sc[0] && (sc[1] > bp.sc[1] || (sc[1] === bp.sc[1] && sc[2] > bp.sc[2])))) bp = { p, sc }
     }
@@ -719,6 +739,11 @@
       }
       asnInfo.set(asn, { origin, t1, name, label, logo, tw })
     }
+    const minorTipOf = (cov) => {
+      if (!isPolicy || !policyTotal || !cov) return ''
+      const pct = (cov * 100 / policyTotal).toFixed(cov * 100 / policyTotal < 1 ? 1 : 0)
+      return t('pol_minor_tip').replace('{c}', cov).replace('{n}', policyTotal).replace('{pct}', pct)
+    }
     const boxes = []
     for (const asn of asns) {
       const info = asnInfo.get(asn)
@@ -731,7 +756,8 @@
           lx = -groupW / 2
           tx = lx + LOGO_W + LOGO_GAP
         }
-        boxes.push({ asn, ck, x: cx(d), y, ...info, lx, tx })
+        const minor = isPolicy && !cellCore.has(ck)
+        boxes.push({ asn, ck, x: cx(d), y, ...info, lx, tx, minor, minorTip: minor ? minorTipOf(cellCov.get(ck)) : '' })
       }
     }
     // ── 边: 接在格子两侧(上游出左侧、下游进右侧)。多边同侧出口按走向分散端口; 跨列受阻边走行间水平通道绕行。 ──
@@ -783,6 +809,8 @@
         e.mx = (x1 + x2) / 2; e.my = (y1 + y2) / 2
       }
       e.key = k; e.pair = `${m.au}>${m.av}`; e.w = wt
+      e.minor = isPolicy && !edgeCore.has(k)
+      if (e.minor) { e.sw = Math.min(e.sw, 1.8); e.minorTip = minorTipOf(edgeCov.get(k)) }
       e.pre = m.span >= 2
       e.repLbl = m.span >= 2 ? `×${m.span}` : ''
       e.repW = e.repLbl ? Math.max(22, Math.ceil(textW(e.repLbl, '700 9.5px ui-monospace, monospace') + 10)) : 0
@@ -864,7 +892,8 @@
       W = Math.max(W, right + pad)
       H = Math.max(H, y + height / 2 + ROWG)
     }
-    return { W, H, edges, boxes, axis, nodeEdges, nodeCells, endpoints }
+    const hasMinor = isPolicy && edges.some(e => e.minor)
+    return { W, H, edges, boxes, axis, nodeEdges, nodeCells, endpoints, hasMinor }
   }
   let g = $derived(compute(rec, enabled && feeds ? feeds : [], ixMeta, liveMode))
   // hover/focus 某节点 → 高亮"到这个 node 的所有可达线路", 并在每条边中点显示其 peer 权重。
@@ -886,11 +915,13 @@
   {#snippet edge(e, dim, hi)}
     {@const fl = liveFlash?.edges?.get(e.pair)}
     <g class:gdim={dim}>
-      <path d={e.d} class={e.cls} class:gpre={e.pre} class:ghi={hi} class:glive={!!fl}
+      <path d={e.d} class={e.cls} class:gpre={e.pre && !e.minor} class:gminor={e.minor} class:ghi={hi} class:glive={!!fl}
         class:glive-ann={fl === 'announce' || fl === 'refresh'}
         class:glive-chg={fl === 'change'}
         class:glive-wd={fl === 'withdraw'}
-        stroke-width={fl ? Math.max(e.sw, 2.8) : e.sw} fill="none" />
+        stroke-width={fl ? Math.max(e.sw, 2.8) : e.sw} fill="none">
+        {#if e.minorTip}<title>{e.minorTip}</title>{/if}
+      </path>
       {#if fl}
         <path d={e.d} class="glive-flow"
           class:glive-ann={fl === 'announce' || fl === 'refresh'}
@@ -908,7 +939,7 @@
   {/snippet}
   {#snippet node(b, dim, hot, clipId)}
     {@const nfl = liveFlash?.nodes?.get(b.asn)}
-    <g class="gnode nav" class:origin={b.origin} class:tier1={b.t1} class:hilite={hot} class:armed={selected === b.ck} class:gdimnode={dim}
+    <g class="gnode nav" class:origin={b.origin} class:tier1={b.t1} class:gminornode={b.minor} class:hilite={hot} class:armed={selected === b.ck} class:gdimnode={dim}
       class:live-ann={nfl === 'announce' || nfl === 'refresh'}
       class:live-chg={nfl === 'change'}
       class:live-wd={nfl === 'withdraw'}
@@ -916,6 +947,7 @@
       onclick={(ev) => onNodeClick(ev, b)} onkeydown={(ev) => goKey(ev, b.asn)}
       onmouseenter={() => hovered = b.ck} onmouseleave={() => { if (hovered === b.ck) hovered = null }}
       onfocus={() => hovered = b.ck} onblur={() => { if (hovered === b.ck) hovered = null }}>
+      {#if b.minorTip}<title>{b.minorTip}</title>{/if}
       <rect class="gbox" x={b.x - NW / 2} y={b.y - NH / 2} width={NW} height={NH} rx="5" />
       {#if b.logo}
         {@const ix = b.x + b.lx}
@@ -1018,6 +1050,12 @@
          onpointerdown={onPanDown} onpointermove={onPanMove} onpointerup={onPanUp} onpointercancel={onPanUp}>
       {@render board(1, 'in')}
     </div>
+    {#if g.hasMinor}
+      <div class="glegend">
+        <span class="glitem"><i class="gl-core"></i>{t('pol_legend_core')}</span>
+        <span class="glitem"><i class="gl-minor"></i>{t('pol_legend_minor')}</span>
+      </div>
+    {/if}
   </div>
 
   {#if full}
@@ -1132,6 +1170,16 @@
   :global(.gmain) { stroke: var(--accent); opacity: .85; }
   /* prepend 折叠后的上游边: 虚线 + 居中带底色 ×N 药丸标签 */
   :global(.gpre) { stroke-dasharray: 5 4; }
+  /* 策略聚合图中的少数前缀增量路径: 浅色细点线 + 仅增量到达的节点浅色虚框(与 prepend 长虚线视觉区隔) */
+  :global(.gminor) { stroke: var(--muted); stroke-dasharray: 2 3.5; stroke-linecap: round; opacity: .34; }
+  :global(.gminor.ghi) { stroke: var(--accent); opacity: .78; }
+  .gnode.gminornode { opacity: .62; }
+  .gnode.gminornode rect.gbox { stroke-dasharray: 3 2.5; stroke-width: 1.2; }
+  .gnode.gminornode.hilite, .gnode.gminornode:hover { opacity: 1; }
+  .glegend { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; margin-top: 6px; padding: 0 2px; font-size: 11px; color: var(--muted); }
+  .glitem { display: inline-flex; align-items: center; gap: 6px; }
+  .gl-core { display: inline-block; width: 18px; height: 0; border-top: 2px solid var(--accent); }
+  .gl-minor { display: inline-block; width: 18px; height: 0; border-top: 2px dotted var(--muted); opacity: .65; }
   .gprebg { fill: var(--bg); stroke: color-mix(in srgb, var(--muted) 55%, var(--line)); stroke-width: 1; }
   .gprelbl { font: 700 9.5px var(--mono); fill: var(--muted); text-anchor: middle; dominant-baseline: middle; }
   .gpretag.gprehi .gprebg { stroke: var(--accent); }

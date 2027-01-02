@@ -77,6 +77,10 @@
       const n = S.asnView.name
       return `AS${S.asnView.asn}${n ? ' ' + n : ''} · ${B}`
     }
+    if (S.detailKind === 'policy' && S.policyView) {
+      const pv = S.policyView
+      return `AS${pv.asn}${pv.name ? ' ' + pv.name : ''} · ${t('pol_detail_title')} · ${B}`
+    }
     if (S.detailKind === 'domain' && S.domainView?.domain) return `${S.domainView.domain} · ${B}`
     if (S.mode === 'dns' && S.dns?.domain) return `${S.dns.domain} · ${B}`   // 移动端无右侧面板时仍用域名
     if (S.mode === 'asset' && (S.asset?.key || S.asset?.input)) return `${S.asset.key || S.asset.input} · ${B}`
@@ -205,6 +209,7 @@
     }
 
     S.showIxRs = localStorage.getItem('ipc-show-ix-rs') === '1'
+    S.policyMode = localStorage.getItem('ipc-policy-mode') === '1'   // 平铺 / 路由策略记忆态(默认平铺)
     const gm = localStorage.getItem('ipc-graph-mode')
     if (gm === 'live' || gm === 'snapshot') S.graphMode = gm
     S.advWhois = localStorage.getItem('ipc-adv-whois') === '1'   // 「高级搜索」记忆态
@@ -235,7 +240,7 @@
 
     // 路由监听 + Esc 尽早注册(独立于数据/引擎): 直开 /whois 也要能 PJAX 前进后退、Esc。
     window.addEventListener('popstate', () => applyRoute())
-    window.addEventListener('keydown', e => { if (e.key === 'Escape') { S.about = false; S.changelog = false; S.pathHelp = false; S.menu = false; S.side = false; S.exportOpen = false; if (S.detailKind) hardCloseDetail() } })
+    window.addEventListener('keydown', e => { if (e.key === 'Escape') { S.about = false; S.changelog = false; S.pathHelp = false; S.menu = false; S.side = false; S.exportOpen = false; S.exportOverride = null; if (S.detailKind) hardCloseDetail() } })
     document.addEventListener('visibilitychange', () => {
       if (document.hidden || !S.meta) return
       refreshMeta().then(changed => {

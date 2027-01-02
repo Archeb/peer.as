@@ -51,10 +51,21 @@ class _QuietHandler(SimpleHTTPRequestHandler):
     # 支持 HTTP Range (206) —— DuckDB-WASM 对 parquet 发 Range 请求; Python 默认不支持。
     # 生产用 CF Pages(原生支持 Range), 此处仅让本地 debug 与生产一致、可测 Range 裁剪。
     def send_head(self):
+        import io
         import os
+        # 本地 debug 服务模拟 CN Caddy 的 /cdn-cgi/trace(edge=cn), 让通过局域网 IP 访问时也读同源 /data,
+        # 而不是误切到线上 data.peer.as。
+        if self.path.split("?", 1)[0] == "/cdn-cgi/trace":
+            body = b"edge=cn\n"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self._range = None
+            return io.BytesIO(body)
         # SPA 回退(与生产 CF/Caddy try_files 一致): 缺失路径(客户端路由 /4842、/1.1.1.0/24 等)改服务 index.html。
         # 真实文件(/assets、/data、/c、wasm 等)存在即原样服务。
-        # 例外: /cdn-cgi/* 不回退(保持 404) —— 前端靠它是否 404 判定是否在 CF(见 db.js configure)。
         if not os.path.exists(self.translate_path(self.path)) and not self.path.startswith("/cdn-cgi/"):
             self.path = "/index.html"
         rng = self.headers.get("Range")

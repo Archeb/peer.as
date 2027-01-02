@@ -24,7 +24,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import asset, bgp, geoip, irr, mrt, peeringdb, profile, rpki, store, util
+from . import asset, bgp, geoip, irr, mrt, peeringdb, policy, profile, rpki, store, util
 
 
 def _subtract(s: int, e: int, holes: list) -> list[tuple]:
@@ -284,12 +284,14 @@ def _carve_geo_dirs(con, cfg: dict, pq: Path, family: int, suffix: str, geodir: 
         SELECT g.cc, g.city, g.province, g.pid, pfx.prefix, g.plen, g.origin_asn,
                pfx.n_origins, g.n_paths,
                COALESCE(rs.rpki,0)::UTINYINT AS rpki, COALESCE(irs.irr,0)::UTINYINT AS irr,  -- 代表 origin 的 RPKI/IRR
+               COALESCE(pol.policy_id, 0)::INTEGER AS policy_id,
                g.segs, pp.paths_blob, pp.observed_peers, pp.best_path
         FROM seg g
         LEFT JOIN pp{suffix} pp ON pp.pid = g.pid
         LEFT JOIN prefix pfx ON pfx.pid = g.pid
         LEFT JOIN rpki_status rs  ON rs.pid = g.pid  AND rs.origin = g.origin_asn
-        LEFT JOIN irr_status  irs ON irs.pid = g.pid AND irs.origin = g.origin_asn;
+        LEFT JOIN irr_status  irs ON irs.pid = g.pid AND irs.origin = g.origin_asn
+        LEFT JOIN pid_policy  pol ON pol.pid = g.pid AND pol.origin_asn = g.origin_asn;
     """)
     (pq / geodir).mkdir(parents=True, exist_ok=True)
     ccs = [r[0] for r in con.execute(
@@ -419,12 +421,14 @@ def _export_family(con, cfg: dict, pq: Path, family: int, geo_on: bool = True, h
                  po.o_asn AS origin_asn, p.n_origins, p.n_paths,
                  (po.o_asn IS NOT DISTINCT FROM p.origin_asn) AS is_primary,
                  COALESCE(rs.rpki,0)::UTINYINT AS rpki, COALESCE(irs.irr,0)::UTINYINT AS irr,
+                 COALESCE(pol.policy_id, 0)::INTEGER AS policy_id,
                  pp.best_path
           FROM pgeo p
           JOIN po ON po.pid = p.pid
           LEFT JOIN pp{suffix} pp ON pp.pid = p.pid
           LEFT JOIN rpki_status rs  ON rs.pid = p.pid  AND rs.origin = po.o_asn
           LEFT JOIN irr_status  irs ON irs.pid = p.pid AND irs.origin = po.o_asn
+          LEFT JOIN pid_policy  pol ON pol.pid = p.pid AND pol.origin_asn = po.o_asn
           WHERE p.family={family} ORDER BY po.o_asn NULLS LAST
         ) TO '{pq}/byorigin{suffix}' (FORMAT parquet, COMPRESSION ZSTD, FILE_SIZE_BYTES '{PATHSEARCH_FILE_SIZE}',
               ROW_GROUP_SIZE 15000, OVERWRITE_OR_IGNORE);
@@ -526,6 +530,80 @@ def _build_asn_neigh(con, pq: Path) -> bool:
     con.execute("DROP TABLE IF EXISTS asn_neigh;")
     util.log(f"  asn_neigh: {util.human(n)} 条 (asn,neighbor) 邻接")
     return True
+
+
+def _build_policies(con, pq: Path, *, geo_on: bool, use_t1: bool) -> bool:
+    """预计算 Network Policies -> asn_policies/ parquet + 临时表 pid_policy(供 byorigin/geo JOIN)。
+    fail-safe: 异常时回退空表 pid_policy + False, 不阻断导出。"""
+    con.execute("DROP TABLE IF EXISTS pid_policy;")
+    con.execute("CREATE TABLE pid_policy (origin_asn BIGINT, pid BIGINT, policy_id INTEGER);")
+    dfz4 = con.execute("SELECT quantile_cont(n_paths, 0.9) FROM prefix WHERE family=4").fetchone()[0] or 1
+    dfz6 = con.execute("SELECT quantile_cont(n_paths, 0.9) FROM prefix WHERE family=6").fetchone()[0] or 1
+    pol_rows, pid_rows = policy.compute_policies_for_asns(
+        con, None,
+        dfz_ref_v4=float(dfz4), dfz_ref_v6=float(dfz6),
+        geo_on=geo_on, use_t1=use_t1, log_progress=True,
+    )
+    if not pol_rows:
+        return False
+
+    tmp_dir = os.environ.get("IPC_DUCKDB_TMP") or str(util.CACHE_DIR / "duck_tmp")
+    os.makedirs(tmp_dir, exist_ok=True)
+    pol_csv = os.path.join(tmp_dir, f"ipc_pol_{os.getpid()}.csv")
+    map_csv = os.path.join(tmp_dir, f"ipc_polmap_{os.getpid()}.csv")
+    try:
+        with open(pol_csv, "w", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            for p in pol_rows:
+                w.writerow(policy.policy_row_to_parquet_tuple(p))
+        with open(map_csv, "w", newline="", encoding="utf-8") as f:
+            csv.writer(f).writerows(pid_rows)
+
+        con.execute(f"""
+            INSERT INTO pid_policy
+            SELECT column0::BIGINT, column1::BIGINT, column2::INTEGER
+            FROM read_csv('{map_csv}', header=false, auto_detect=false,
+                columns={{'column0':'VARCHAR','column1':'VARCHAR','column2':'VARCHAR'}});
+        """)
+        (pq / "asn_policies").mkdir(parents=True, exist_ok=True)
+        con.execute("PRAGMA threads=1;")
+        con.execute("SET preserve_insertion_order=true;")
+        con.execute(f"""
+            COPY (
+              SELECT
+                column0::BIGINT   AS origin_asn,
+                column1::INTEGER  AS policy_id,
+                column2::VARCHAR  AS policy_key,
+                column3::VARCHAR  AS via_asns,
+                column4::VARCHAR  AS upstreams,
+                column5::INTEGER  AS n_v4,
+                column6::INTEGER  AS n_v6,
+                column7::INTEGER  AS n_total,
+                column8::BOOLEAN  AS low_vis,
+                column9::BOOLEAN  AS direct_peering,
+                column10::BOOLEAN AS is_other,
+                nullif(column11, '') AS geo_hint,
+                column12::VARCHAR AS graph_paths
+              FROM read_csv('{pol_csv}', header=false, auto_detect=false,
+                columns={{
+                  'column0':'VARCHAR','column1':'VARCHAR','column2':'VARCHAR','column3':'VARCHAR',
+                  'column4':'VARCHAR','column5':'VARCHAR','column6':'VARCHAR','column7':'VARCHAR',
+                  'column8':'VARCHAR','column9':'VARCHAR','column10':'VARCHAR','column11':'VARCHAR',
+                  'column12':'VARCHAR'
+                }})
+              ORDER BY origin_asn, policy_id
+            ) TO '{pq}/asn_policies' (FORMAT parquet, COMPRESSION ZSTD, FILE_SIZE_BYTES '4MB',
+                  ROW_GROUP_SIZE 15000, OVERWRITE_OR_IGNORE);
+        """)
+        con.execute("SET preserve_insertion_order=false;")
+        con.execute(f"PRAGMA threads={os.environ.get('IPC_DUCKDB_THREADS', '4')};")
+        return True
+    finally:
+        for fp in (pol_csv, map_csv):
+            try:
+                os.remove(fp)
+            except OSError:
+                pass
 
 
 # ----------------------------------------------------------------------------
@@ -656,9 +734,23 @@ def export(cfg: dict, con, out_dir: str = "dist") -> dict:
             LEFT JOIN irr_status  irs ON irs.pid = p.pid AND irs.origin = p.origin_asn;
         """)
 
+    # ── Network Policies 预计算(asn_policies + 临时表 pid_policy 供 byorigin/geo JOIN) ──
+    try:
+        has_policies = _build_policies(
+            con, pq, geo_on=geo_on, use_t1=(profile.site(cfg) != "dn42"))
+    except Exception as e:  # noqa
+        util.log(f"  ! Network Policies 预计算失败, 降级关闭策略分组: {e}", err=True)
+        has_policies = False
+        con.execute("SET preserve_insertion_order=false;")
+        con.execute(f"PRAGMA threads={os.environ.get('IPC_DUCKDB_THREADS', '4')};")
+        con.execute("DROP TABLE IF EXISTS pid_policy;")
+        con.execute("CREATE TABLE pid_policy (origin_asn BIGINT, pid BIGINT, policy_id INTEGER);")
+        shutil.rmtree(pq / "asn_policies", ignore_errors=True)
+
     families = [r[0] for r in con.execute(
         "SELECT DISTINCT family FROM prefix ORDER BY family").fetchall()]
     fam_results = {f: _export_family(con, cfg, pq, f, geo_on, has_irr) for f in families}
+    con.execute("DROP TABLE IF EXISTS pid_policy;")
 
     # ── as-set 层级树数据集(Phase 3): 一级成员边 + 反查; 各按字符串键排序写, 配文件级区间索引供前端懒展开 ──
     if has_asset:
@@ -900,6 +992,9 @@ def export(cfg: dict, con, out_dir: str = "dist") -> dict:
     if has_asn_neigh:   # ASN 邻接计数 + asn 数值区间索引(完整邻居只读覆盖该 asn 的 1 分片)
         files["asn_neigh"] = _rel("asn_neigh")
         files["asn_neigh_key"] = _num_index(files["asn_neigh"], "asn")
+    if has_policies:   # Network Policies 元数据与聚合图 + origin_asn 数值区间索引
+        files["asn_policies"] = _rel("asn_policies")
+        files["asn_policies_asn"] = _num_index(files["asn_policies"], "origin_asn")
     if has_origin_counts:   # 每 origin 通告前缀数(v4/v6) 预聚合, 单小文件按 origin 排序
         files["origin_counts"] = _rel("origin_counts")
     if has_peeringdb:
@@ -990,6 +1085,8 @@ def export(cfg: dict, con, out_dir: str = "dist") -> dict:
                    "authoritative": asset_meta.get("authoritative")} if has_asset else None),
         # ASN 邻接计数预计算(完整邻居视图改读索引分片, 不再前端全表扫; 分类仍前端做)。
         "has_asn_neigh": has_asn_neigh,
+        # Network Policies 预计算(单 ASN 策略分组 + 聚合图 + byorigin/geo policy_id 列)。
+        "has_policies": has_policies,
         # byorigin: pathsearch 精简版(无 paths_blob), 纯 origin 查询走它; origin_counts: 每 origin 前缀数预聚合。
         # 门控: 缺标志(旧数据)时前端回退用 pathsearch + 运行时聚合, 行为不变。
         "has_byorigin": all(f"byorigin{fam_results[f]['suffix']}" in files and files[f"byorigin{fam_results[f]['suffix']}"] for f in families),

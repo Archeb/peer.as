@@ -52,11 +52,18 @@ class Store {
   filters = $state({ cc: '', city: '', person: '', path: '', origin: '', ip: '', limit: 500, incllow: true, fam: 'all' })
   selectedPid = $state(null)           // 选中行(高亮 + 展开本段)
   // ── 右侧详情面板 ──────────────────────────────────────────────
-  // detailKind: 当前面板视图 'prefix' | 'asn' | 'domain' | null(关闭)。prefix 载荷在 insight, asn 在 asnView, domain 在 domainView。
+  // detailKind: 当前面板视图 'prefix' | 'asn' | 'domain' | 'policy' | null(关闭)。
   detailKind = $state(null)
   insight = $state(null)               // { prefix, loc, origin_asn, n_paths, lowvis, paths:[{asns,peers,is_best}], sup:[], sub:[], loading }
-  asnView = $state(null)               // { asn, name, loading, error, count4, count6, prefixes:[], rel:{up,peer,down}, neigh:null|{up,peer,down,scanned} } ; 组员 {asn,n,d,u,ev}
+  asnView = $state(null)               // { asn, name, loading, error, count4, count6, prefixes:[], policies:[], rel:{up,peer,down}, neigh:null|{up,peer,down,scanned} } ; 组员 {asn,n,d,u,ev}
   domainView = $state(null)            // { domain } —— 域名详情面板载荷; WHOIS/RDAP 由 Whois.svelte(kind='domain') 自取。
+  policyView = $state(null)            // { asn, name, policy } —— 策略聚合详情面板载荷(含聚合路由图 + 上游比例/Prepend)
+  // 单 ASN 左侧策略分组视图开关(默认平铺, localStorage 记忆)与当前策略上下文
+  policyMode = $state(false)
+  policyAllExpanded = $state(false)
+  policyExpandReq = $state({ seq: 0, expand: false })
+  policies = $state.raw(null)          // { asn, cc, city, items:[...], totalPrefixes, loading } | null
+  exportOverride = $state(null)        // 策略组导出覆盖上下文: { title, rows?, query? } | null
   // 主体上下文: 精确框是 ASN/域名 时 = {kind:'asn'|'domain', id}; 用于「关闭子页时先返回主体」语义。其它输入则 null。
   subject = $state(null)
   // 面板前进/后退 = 浏览器历史驱动(pushState/popstate)。idx=当前历史序号, max=已达最大序号(决定能否前进)。

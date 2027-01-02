@@ -20,6 +20,7 @@
   import Whois from './Whois.svelte'
   import AsnDetail from './AsnDetail.svelte'
   import DomainDetail from './DomainDetail.svelte'
+  import PolicyDetail from './PolicyDetail.svelte'
   import OriginStatus from './OriginStatus.svelte'
   import LiveStreamBar from './LiveStreamBar.svelte'
 
@@ -200,6 +201,8 @@
 
 {#if S.detailKind === 'asn'}
   <AsnDetail />
+{:else if S.detailKind === 'policy'}
+  <PolicyDetail />
 {:else if S.detailKind === 'domain'}
   <DomainDetail />
 {:else if ins?.loading}

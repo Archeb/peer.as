@@ -10,9 +10,12 @@
   import AsPath from './AsPath.svelte'
   import OriginStatus from './OriginStatus.svelte'
   import OverviewStats from './OverviewStats.svelte'
+  import PolicyGroups from './PolicyGroups.svelte'
 
   // DMIT 赞助 logo(本地 public/dmit.svg)。绝对化以适配任意部署根(同 db.js 的做法)。
   const DMIT = new URL('./dmit.svg', document.baseURI).href
+
+  let showPolicyGroups = $derived(!!(S.policies?.items?.length) && S.policyMode)
 
   let hasPath = $derived((S.filters.path || '').trim().length > 0)
   let rsMode = $derived(S.rows.some(r => r.rs_path != null))
@@ -89,7 +92,9 @@
   function arrow(key) { return S.sortKey === key ? (S.sortDir < 0 ? '▾' : '▴') : '' }
 </script>
 
-{#if S.rows.length}
+{#if showPolicyGroups}
+  <PolicyGroups />
+{:else if S.rows.length}
   <div class="tablewrap" class:streaming={S.streaming} aria-busy={S.streaming}>
     <table inert={S.streaming || undefined}>
       <thead>
