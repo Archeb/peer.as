@@ -60,27 +60,100 @@ SEG_OVERLAP_CAP = 256
 SEG_CAP = 48
 
 
-def _autnums(url: str) -> dict[int, str]:
-    """APNIC autnums(handle 作 ASN 名), 缓存复用; 失败返回空(降级到 config 注册表)。"""
+_ASN_NAME_PLACEHOLDERS = {
+    "UNASSIGNED", "RESERVED", "-RESERVED AS-", "-PRIVATE USE AS-",
+    "PRIVATE-USE", "NOT-ALLOCATED", "NONE", "-",
+}
+
+
+def _valid_asn_name(asn: int, name: str, *, allow_asnum: bool = False) -> str:
+    s = (name or "").strip()
+    if not s:
+        return ""
+    u = s.upper()
+    if u in _ASN_NAME_PLACEHOLDERS:
+        return ""
+    if not allow_asnum and u == f"AS{asn}":
+        return ""
+    return s[:40]
+
+
+def _refresh_text_cache(url: str, cache: Path, *, max_age_hours: float = 24,
+                        min_bytes: int = 100_000, label: str = "",
+                        headers: dict | None = None) -> Path | None:
+    """带 TTL 与原子替换的文本缓存下载; 下载失败回退现有缓存, 绝不阻断导出。"""
     import requests
-    cache = util.CACHE_DIR / "autnums.txt"
-    try:
-        if not cache.exists() or cache.stat().st_size < 10000:
-            util.log(f"  下载 ASN 名称表: {url}")
-            cache.write_text(requests.get(url, timeout=180).text, encoding="utf-8", errors="replace")
-    except Exception as e:  # noqa
-        util.log(f"  ! autnums 下载失败({e}); ASN 名仅用 config 注册表", err=True)
+    stale = (
+        not cache.exists()
+        or cache.stat().st_size < min_bytes
+        or (max_age_hours > 0 and (time.time() - cache.stat().st_mtime) > max_age_hours * 3600)
+    )
+    if stale:
+        tmp = cache.with_suffix(cache.suffix + ".tmp")
+        try:
+            util.log(f"  下载 {label or cache.name}: {url}")
+            r = requests.get(url, timeout=180, headers=headers or {"User-Agent": "peer.as (https://peer.as)"})
+            r.raise_for_status()
+            txt = r.text
+            if len(txt.encode("utf-8", errors="ignore")) < min_bytes:
+                raise ValueError(f"响应过小({len(txt)} chars)")
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(txt, encoding="utf-8", errors="replace")
+            os.replace(tmp, cache)
+        except Exception as e:  # noqa
+            tmp.unlink(missing_ok=True)
+            if cache.exists() and cache.stat().st_size >= min_bytes:
+                util.log(f"  ! {label or cache.name} 更新失败({e}); 沿用旧缓存", err=True)
+            else:
+                util.log(f"  ! {label or cache.name} 下载失败({e}); 跳过", err=True)
+                return None
+    return cache if (cache.exists() and cache.stat().st_size >= min_bytes) else None
+
+
+def _autnums(url: str, max_age_hours: float = 24) -> dict[int, str]:
+    """APNIC autnums(handle 作 ASN 名), 按 TTL 自动刷新并过滤 UNASSIGNED 占位符。"""
+    cache = _refresh_text_cache(
+        url, util.CACHE_DIR / "autnums.txt",
+        max_age_hours=max_age_hours, min_bytes=100_000, label="ASN 名称表(APNIC)")
+    if not cache:
         return {}
     out: dict[int, str] = {}
     for line in cache.read_text(encoding="utf-8", errors="replace").splitlines():
         p = line.strip().split(None, 1)
         if len(p) < 2 or not p[0].isdigit():
             continue
+        asn = int(p[0])
         full = p[1].rsplit(",", 1)[0].strip()
-        handle = full.split(" - ", 1)[0].strip()
+        handle = _valid_asn_name(asn, full.split(" - ", 1)[0], allow_asnum=True)
         if handle:
-            out[int(p[0])] = handle[:40]
+            out[asn] = handle
     return out
+
+
+def _fallback_asns_csv(url: str, max_age_hours: float = 24) -> tuple[dict[int, str], dict[int, str]]:
+    """补充 ASN 名称与国家表(bgp.tools asns.csv): 回填 APNIC 缺失或 UNASSIGNED 的活跃 AS。"""
+    if not url:
+        return {}, {}
+    import csv, re as _re_bt
+    cache = _refresh_text_cache(
+        url, util.CACHE_DIR / "bgptools_asns.csv",
+        max_age_hours=max_age_hours, min_bytes=100_000, label="补充 ASN 表(bgp.tools)")
+    if not cache:
+        return {}, {}
+    names: dict[int, str] = {}
+    ccs: dict[int, str] = {}
+    with cache.open("r", encoding="utf-8", errors="replace", newline="") as f:
+        for row in csv.reader(f):
+            if not row or not row[0].startswith("AS") or not row[0][2:].isdigit():
+                continue
+            asn = int(row[0][2:])
+            nm = _valid_asn_name(asn, row[1] if len(row) > 1 else "", allow_asnum=False)
+            if nm:
+                names[asn] = nm
+            cc = (row[3].strip().upper() if len(row) > 3 else "")
+            if _re_bt.fullmatch(r"[A-Z]{2}", cc):
+                ccs[asn] = cc
+    return names, ccs
 
 
 def _merge(ivs: list) -> list[tuple]:
@@ -657,12 +730,24 @@ def export(cfg: dict, con, out_dir: str = "dist") -> dict:
     for r in con.execute("SELECT DISTINCT origin_asn FROM prefix WHERE origin_asn IS NOT NULL").fetchall():
         seen.add(int(r[0]))
 
+    # ── PeeringDB / IXP 画像数据: fail-safe, 缺数据只关闭前端入口, 不阻断主数据导出。 ──
+    # 提前到 ASN 名称汇总之前: APNIC 标为 UNASSIGNED 的活跃 AS 可回退 PeeringDB 网络名。
+    try:
+        peeringdb_meta = peeringdb.export(con, cfg, pq)
+        has_peeringdb = bool(peeringdb_meta.get("enabled"))
+    except Exception as e:  # noqa
+        util.log(f"  ! PeeringDB 导出失败, 降级关闭 IXP 视图: {e}", err=True)
+        shutil.rmtree(pq / "peeringdb", ignore_errors=True)
+        peeringdb_meta = {"enabled": False}
+        has_peeringdb = False
+
     # ASN 名称 + person 导航 + whois。site 决定来源:
     #   dn42  -> registry(as-name / aut-num→person / 静态 whois); 无 org(asn_dim)。
-    #   peeras-> APNIC autnums + config 注册表 + GeoLite org(asn_dim)。
+    #   peeras-> APNIC autnums(24h TTL, 去 UNASSIGNED) → PeeringDB / bgp.tools / GeoLite org 回退 → config 注册表覆盖。
     persons_meta: list = []
     asn_person_meta: dict = {}
-    asn_name_en: dict = {}   # OG 大图英文优先名(peeras: autnums handle + config name_en)
+    asn_name_en: dict = {}   # OG 大图英文优先名(peeras: autnums/回退英文名 + config name_en)
+    bt_cc: dict[int, str] = {}
     if profile.site(cfg) == "dn42":
         from . import registry
         reg = registry.load(cfg)
@@ -670,21 +755,52 @@ def export(cfg: dict, con, out_dir: str = "dist") -> dict:
         persons_meta, asn_person_meta = registry.export_dn42(reg, data, seen, con)
         asnorg: dict = {}
     else:
-        autnums = _autnums(cfg.get("autnums_url") or "https://thyme.apnic.net/current/data-used-autnums")
-        asnames = {a: autnums[a] for a in seen if a in autnums}
-        for e in (cfg.get("asn_registry") or []):
-            if str(e.get("asn", "")).isdigit() and e.get("name"):
-                asnames[int(e["asn"])] = e["name"]
-        # 英文优先名(OG 大图): autnums handle(英文) + config name_en 覆盖(若该 ASN 配了英文别名)。
-        asn_name_en = {a: autnums[a] for a in seen if a in autnums}
-        for e in (cfg.get("asn_registry") or []):
-            if str(e.get("asn", "")).isdigit() and e.get("name_en"):
-                asn_name_en[int(e["asn"])] = e["name_en"]
+        cache_h = float(cfg.get("autnums_cache_hours", 24))
+        autnums = _autnums(cfg.get("autnums_url") or "https://thyme.apnic.net/current/data-used-autnums",
+                           max_age_hours=cache_h)
+        bt_names, bt_cc = _fallback_asns_csv(
+            cfg.get("asns_fallback_url", "https://bgp.tools/asns.csv"),
+            max_age_hours=cache_h)
         asnorg = {}
         if con.execute("SELECT count(*) FROM information_schema.tables WHERE table_name='asn_dim'").fetchone()[0]:
             for a, o in con.execute("SELECT asn, org FROM asn_dim").fetchall():
                 if int(a) in seen:
                     asnorg[str(int(a))] = o
+        pdb_names: dict[int, str] = {}
+        if has_peeringdb:
+            try:
+                for a, nm in con.execute(
+                    f"SELECT asn, name FROM read_parquet('{pq}/peeringdb/pdb_net/*.parquet') "
+                    "WHERE asn IS NOT NULL AND name IS NOT NULL"
+                ).fetchall():
+                    v = _valid_asn_name(int(a), str(nm), allow_asnum=False)
+                    if v:
+                        pdb_names[int(a)] = v
+            except Exception:
+                pass
+        asnames = {}
+        n_fb = 0
+        for a in seen:
+            nm = autnums.get(a)
+            if not nm:
+                nm = (pdb_names.get(a)
+                      or bt_names.get(a)
+                      or _valid_asn_name(a, asnorg.get(str(a), ""), allow_asnum=False))
+                if nm:
+                    n_fb += 1
+            if nm:
+                asnames[a] = nm
+        # 英文优先名(OG 大图): autnums/回退英文名 + config name_en 覆盖(若该 ASN 配了英文别名)。
+        asn_name_en = dict(asnames)
+        for e in (cfg.get("asn_registry") or []):
+            if str(e.get("asn", "")).isdigit():
+                a = int(e["asn"])
+                if e.get("name"):
+                    asnames[a] = e["name"]
+                if e.get("name_en"):
+                    asn_name_en[a] = e["name_en"]
+        if n_fb:
+            util.log(f"  ASN 名称回退补全: {n_fb} 个(PeeringDB/bgp.tools/GeoLite2)")
     (data / "asnames.json").write_text(
         json.dumps({str(k): v for k, v in asnames.items()}, ensure_ascii=False, separators=(",", ":")),
         encoding="utf-8")
@@ -694,16 +810,6 @@ def export(cfg: dict, con, out_dir: str = "dist") -> dict:
     (data / "asnorg.json").write_text(
         json.dumps(asnorg, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     util.log(f"  asnames.json: {len(asnames)} 名; asnorg.json: {len(asnorg)} org; persons: {len(persons_meta)}")
-
-    # ── PeeringDB / IXP 画像数据: fail-safe, 缺数据只关闭前端入口, 不阻断主数据导出。 ──
-    try:
-        peeringdb_meta = peeringdb.export(con, cfg, pq)
-        has_peeringdb = bool(peeringdb_meta.get("enabled"))
-    except Exception as e:  # noqa
-        util.log(f"  ! PeeringDB 导出失败, 降级关闭 IXP 视图: {e}", err=True)
-        shutil.rmtree(pq / "peeringdb", ignore_errors=True)
-        peeringdb_meta = {"enabled": False}
-        has_peeringdb = False
 
     # 文件清单 + 区间索引(前端 HTTP 不能 glob)
     def _rel(sub):
@@ -1019,6 +1125,9 @@ def export(cfg: dict, con, out_dir: str = "dist") -> dict:
                 cc = pp[1].rsplit(",", 1)[1].strip().upper()
                 if _re_cc.fullmatch(r"[A-Z]{2}", cc):
                     asn_cc[int(pp[0])] = cc
+            for a, cc in bt_cc.items():
+                if a not in asn_cc:
+                    asn_cc[a] = cc
         if asn_cc:
             by_cc: dict = {}
             for a_str in seo_asns:                       # 仅收录库内有数据的 origin ASN(有 /<asn> 落地页)

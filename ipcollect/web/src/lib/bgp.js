@@ -17,17 +17,27 @@ const CJK_RE = /[㐀-鿿豈-﫿぀-ヿ]/
 export const hasCJK = s => CJK_RE.test(s || '')
 const stripCJK = s => (s || '').replace(/[㐀-鿿豈-﫿぀-ヿ]+/g, '').replace(/\(\s*\)/g, '').replace(/\s{2,}/g, ' ').trim()
 
-// ASN 名(语言感知)。zh: 注册表中文别名优先 → APNIC 全量名。
-// en: 注册表英文别名(asn_names_en) → APNIC 英文名(非中文) → 从中文别名滤出的拉丁部分(CN2/CUII/CERNET…) → 兜底。
+const BAD_ASNAME = new Set(['UNASSIGNED', 'RESERVED', '-RESERVED AS-', '-PRIVATE USE AS-', 'PRIVATE-USE', 'NOT-ALLOCATED'])
+export function cleanAsName(s) {
+  const v = String(s || '').trim()
+  return (v && !BAD_ASNAME.has(v.toUpperCase())) ? v : ''
+}
+function orgFallback(a) {
+  const o = cleanAsName(S.asnOrg && S.asnOrg[a])
+  return (o && o.toUpperCase() !== `AS${a}`) ? o : ''
+}
+
+// ASN 名(语言感知)。zh: 注册表中文别名优先 → APNIC 全量名 → GeoLite org 兜底。
+// en: 注册表英文别名(asn_names_en) → APNIC 英文名(非中文) → 从中文别名滤出的拉丁部分(CN2/CUII/CERNET…) → GeoLite org 兜底。
 export function asnName(a) {
   const reg = S.meta && S.meta.asn_names && S.meta.asn_names[a]
-  const full = S.asnNames && S.asnNames[a]
-  if (S.lang === 'zh') return reg || full || ''
+  const full = cleanAsName(S.asnNames && S.asnNames[a])
+  if (S.lang === 'zh') return reg || full || orgFallback(a)
   const en = S.meta && S.meta.asn_names_en && S.meta.asn_names_en[a]
   if (en) return en
   if (full && !hasCJK(full)) return full
   const base = reg || full || ''
-  return stripCJK(base) || full || base
+  return stripCJK(base) || full || orgFallback(a) || base
 }
 export const asnOrg = a => (S.asnOrg && S.asnOrg[a]) || ''     // GeoLite organization(全名)
 export const opOf = a => (S.meta && S.meta.asn_ops && S.meta.asn_ops[a]) || ''   // 原始分类(中文 key; 用于配色/排序)
@@ -245,11 +255,11 @@ function _stepJob(job, t0, budget) {
     while (job.ki < len) {
       const end = Math.min(len, job.ki + WARM_BATCH)
       for (let i = job.ki; i < end; i++) {
-        const k = keys[i], name = obj[k]
+        const k = keys[i], name = cleanAsName(obj[k])
         if (!name) continue
         const a = +k
         if (!a) continue
-        job.asns.push(a); job.names.push(String(name).toLowerCase())
+        job.asns.push(a); job.names.push(name.toLowerCase())
       }
       job.ki = end
       if (_now() - t0 >= budget) return false
@@ -263,11 +273,11 @@ function _finishJobSync(job) {
     const obj = job.sources[job.si]
     const keys = job.keys != null ? job.keys : (obj ? Object.keys(obj) : [])
     for (let i = job.ki; i < keys.length; i++) {
-      const k = keys[i], name = obj[k]
+      const k = keys[i], name = cleanAsName(obj[k])
       if (!name) continue
       const a = +k
       if (!a) continue
-      job.asns.push(a); job.names.push(String(name).toLowerCase())
+      job.asns.push(a); job.names.push(name.toLowerCase())
     }
     job.si++; job.keys = null; job.ki = 0
   }

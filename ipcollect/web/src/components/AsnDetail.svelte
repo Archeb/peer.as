@@ -3,7 +3,7 @@
   import { S } from '../lib/store.svelte.js'
   import { t } from '../lib/i18n.js'
   import { showInsight, showAsn, scanNeighbors, runAsSet } from '../lib/queries.js'
-  import { ccLabel, isTier1, isV6OnlyTier1, asnOrg, opText, opCls } from '../lib/bgp.js'
+  import { ccLabel, isTier1, isV6OnlyTier1, asnOrg, cleanAsName, opText, opCls } from '../lib/bgp.js'
   import { iPrefix, iUp, iDown, iRange, iNodes, iSpinner, iUsers } from '../lib/icons.js'
   import Whois from './Whois.svelte'
   import RelGroup from './RelGroup.svelte'
@@ -12,7 +12,7 @@
   let a = $derived(S.asnView)
   let total = $derived((a?.count4 || 0) + (a?.count6 || 0))
   // 三层命名摊开: op 分类(运营商/厂商) · 原始注册名(APNIC handle, 便于搜索消歧) · GeoLite 组织名
-  let handle = $derived(a ? (S.asnNames?.[a.asn] || '') : '')
+  let handle = $derived(a ? cleanAsName(S.asnNames?.[a.asn]) : '')
   let geoOrg = $derived(a ? asnOrg(a.asn) : '')
   let op = $derived(a ? opText(a.asn) : '')
   let t1 = $derived(a && isTier1(a.asn))
