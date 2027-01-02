@@ -23,6 +23,7 @@ from . import profile, store, util
 
 BASE_URL = "https://publicdata.caida.org/datasets/peeringdb"
 FILENAME_RE = re.compile(r"peeringdb_2_dump_(\d{4})_(\d{2})_(\d{2})\.json")
+DEFAULT_CACHE_KEEP = 3
 
 
 def _clean(v: Any, max_len: int = 500) -> str:
@@ -70,6 +71,39 @@ def _cached_files() -> list[Path]:
     d = _cache_dir()
     return sorted((p for p in d.glob("peeringdb_2_dump_*.json") if p.stat().st_size > 1024 * 1024),
                   key=lambda p: p.name)
+
+
+def _prune_cache(keep: Any = DEFAULT_CACHE_KEEP, *, protect: Path | None = None) -> list[Path]:
+    """Keep only the latest `keep` valid dumps (plus `protect` if given) and reap stale .tmp."""
+    try:
+        keep_n = max(1, int(keep))
+    except (TypeError, ValueError):
+        keep_n = DEFAULT_CACHE_KEEP
+    d = _cache_dir()
+    valid = _cached_files()
+    keep_set = {p.name for p in valid[-keep_n:]}
+    if protect is not None:
+        keep_set.add(protect.name)
+    removed: list[Path] = []
+    for p in d.glob("peeringdb_2_dump_*.json"):
+        if p.name in keep_set:
+            continue
+        try:
+            p.unlink()
+            removed.append(p)
+        except OSError:
+            pass
+    cutoff = time.time() - 6 * 3600
+    for p in d.glob("peeringdb_2_dump_*.tmp"):
+        try:
+            if p.stat().st_mtime < cutoff:
+                p.unlink()
+                removed.append(p)
+        except OSError:
+            pass
+    if removed:
+        util.log(f"  PeeringDB: 清理 {len(removed)} 个旧缓存(保留最近 {keep_n} 份)")
+    return removed
 
 
 def _url_filename(url: str) -> str:
@@ -123,7 +157,9 @@ def ensure_dump(cfg: dict) -> Path | None:
             raise
     name = _url_filename(url)
     dst = _cache_dir() / name
+    keep = cfg.get("peeringdb_cache_keep", DEFAULT_CACHE_KEEP)
     if dst.exists() and dst.stat().st_size > 1024 * 1024:
+        _prune_cache(keep, protect=dst)
         return dst
     util.log(f"  下载 PeeringDB dump: {url}")
     tmp = dst.with_suffix(".tmp")
@@ -135,6 +171,7 @@ def ensure_dump(cfg: dict) -> Path | None:
                     if chunk:
                         fp.write(chunk)
         tmp.replace(dst)
+        _prune_cache(keep, protect=dst)
         return dst
     except Exception as e:
         # 下载失败(CAIDA 临时不可达等): 回退到最近一次成功缓存的 dump —— 保证 PeeringDB/IXP
